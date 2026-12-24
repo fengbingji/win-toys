@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -16,7 +17,17 @@ namespace WinToys.UI
         private readonly AppIndexerService _indexer;
         private readonly FolderIndexerService _folderIndexer;
         private readonly AiChatService _aiChat;
+        private readonly AiFavoritesService _aiFavorites;
+        private readonly CloudSyncService _cloudSync;
         private readonly Action<AppSettings> _onSaved;
+
+        private TextBox _serverUrlBox;
+        private TextBlock _accountStatusText;
+        private Button _wechatLoginBtn;
+        private Button _syncNowBtn;
+        private Button _logoutBtn;
+        private CheckBox _autoSyncCheck;
+        private CheckBox _syncKeysCheck;
 
         private TextBox _hotkeyBox;
         private TextBlock _hotkeyStatusText;
@@ -48,6 +59,8 @@ namespace WinToys.UI
             AppIndexerService indexer,
             FolderIndexerService folderIndexer,
             AiChatService aiChat,
+            AiFavoritesService aiFavorites,
+            CloudSyncService cloudSync,
             Action<AppSettings> onSaved)
         {
             _workingSettings = currentSettings.Clone();
@@ -55,6 +68,8 @@ namespace WinToys.UI
             _indexer = indexer;
             _folderIndexer = folderIndexer;
             _aiChat = aiChat;
+            _aiFavorites = aiFavorites;
+            _cloudSync = cloudSync;
             _onSaved = onSaved;
 
             _pendingModifiers = _workingSettings.HotkeyModifiers;
@@ -90,6 +105,114 @@ namespace WinToys.UI
             header.Foreground = Brushes.White;
             header.Margin = new Thickness(0, 0, 0, 16);
             root.Children.Add(header);
+
+            // Section 0: WeChat Login & Cloud Sync
+            Border cloudCard = CreateSectionCard();
+            StackPanel cloudStack = new StackPanel();
+            cloudStack.Children.Add(CreateLabel("微信账号与云端同步（宝塔服务端）", "免登录可正常本地使用；登录后自动在多台电脑间同步收藏与 AI 配置"));
+
+            cloudStack.Children.Add(CreateSubLabel("同步服务器地址（如 https://api.yourdomain.com 或本地 http://127.0.0.1:3000）"));
+            Grid srvGrid = new Grid();
+            srvGrid.Margin = new Thickness(0, 4, 0, 8);
+            srvGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            srvGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _serverUrlBox = CreateDarkTextBox();
+            _serverUrlBox.Text = string.IsNullOrWhiteSpace(_workingSettings.ServerUrl) ? "http://127.0.0.1:3000" : _workingSettings.ServerUrl;
+            Grid.SetColumn(_serverUrlBox, 0);
+            srvGrid.Children.Add(_serverUrlBox);
+
+            Button checkVerBtn = CreateSecondaryButton("检查更新");
+            checkVerBtn.Margin = new Thickness(8, 0, 0, 0);
+            checkVerBtn.Click += async delegate(object s, RoutedEventArgs e)
+            {
+                if (_cloudSync == null) return;
+                checkVerBtn.IsEnabled = false;
+                try
+                {
+                    VersionCheckResult vr = await _cloudSync.CheckVersionAsync(_serverUrlBox.Text);
+                    if (vr.Success)
+                    {
+                        _accountStatusText.Text = string.Format("服务端最新版本: {0}（{1}）", vr.LatestVersion, vr.ReleaseNotes);
+                        _accountStatusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                    }
+                    else
+                    {
+                        _accountStatusText.Text = "检查更新失败: " + vr.ErrorMessage;
+                        _accountStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                    }
+                }
+                finally
+                {
+                    checkVerBtn.IsEnabled = true;
+                }
+            };
+            Grid.SetColumn(checkVerBtn, 1);
+            srvGrid.Children.Add(checkVerBtn);
+            cloudStack.Children.Add(srvGrid);
+
+            Grid authBar = new Grid();
+            authBar.Margin = new Thickness(0, 2, 0, 8);
+            authBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            authBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            authBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            authBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _accountStatusText = new TextBlock();
+            _accountStatusText.FontSize = 12;
+            _accountStatusText.TextWrapping = TextWrapping.Wrap;
+            _accountStatusText.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(_accountStatusText, 0);
+            authBar.Children.Add(_accountStatusText);
+
+            _wechatLoginBtn = CreatePrimaryButton("微信扫码登录");
+            _wechatLoginBtn.Height = 30;
+            _wechatLoginBtn.Padding = new Thickness(12, 0, 12, 0);
+            _wechatLoginBtn.Background = new SolidColorBrush(Color.FromRgb(7, 193, 96));
+            _wechatLoginBtn.Margin = new Thickness(8, 0, 0, 0);
+            _wechatLoginBtn.Click += OnWeChatLoginClicked;
+            Grid.SetColumn(_wechatLoginBtn, 1);
+            authBar.Children.Add(_wechatLoginBtn);
+
+            _syncNowBtn = CreatePrimaryButton("立即同步");
+            _syncNowBtn.Height = 30;
+            _syncNowBtn.Padding = new Thickness(12, 0, 12, 0);
+            _syncNowBtn.Margin = new Thickness(8, 0, 0, 0);
+            _syncNowBtn.Click += OnSyncNowClicked;
+            Grid.SetColumn(_syncNowBtn, 2);
+            authBar.Children.Add(_syncNowBtn);
+
+            _logoutBtn = CreateSecondaryButton("退出");
+            _logoutBtn.Height = 30;
+            _logoutBtn.Padding = new Thickness(10, 0, 10, 0);
+            _logoutBtn.Margin = new Thickness(6, 0, 0, 0);
+            _logoutBtn.Click += OnLogoutClicked;
+            Grid.SetColumn(_logoutBtn, 3);
+            authBar.Children.Add(_logoutBtn);
+
+            cloudStack.Children.Add(authBar);
+
+            StackPanel syncOpts = new StackPanel();
+            syncOpts.Orientation = Orientation.Horizontal;
+            _autoSyncCheck = new CheckBox();
+            _autoSyncCheck.IsChecked = _workingSettings.AutoSyncEnabled;
+            _autoSyncCheck.Foreground = new SolidColorBrush(Color.FromRgb(229, 231, 235));
+            _autoSyncCheck.FontSize = 12;
+            _autoSyncCheck.Content = "启动及变更时自动同步";
+            _autoSyncCheck.Margin = new Thickness(0, 0, 18, 0);
+            syncOpts.Children.Add(_autoSyncCheck);
+
+            _syncKeysCheck = new CheckBox();
+            _syncKeysCheck.IsChecked = _workingSettings.SyncIncludeApiKeys;
+            _syncKeysCheck.Foreground = new SolidColorBrush(Color.FromRgb(229, 231, 235));
+            _syncKeysCheck.FontSize = 12;
+            _syncKeysCheck.Content = "同步时包含 API Key（服务端加密存储）";
+            syncOpts.Children.Add(_syncKeysCheck);
+            cloudStack.Children.Add(syncOpts);
+
+            cloudCard.Child = cloudStack;
+            root.Children.Add(cloudCard);
+            RefreshAccountStatusUi();
 
             // Section 1: Hotkey
             Border hotkeyCard = CreateSectionCard();
@@ -572,10 +695,11 @@ namespace WinToys.UI
             try
             {
                 _aiProfileCombo.Items.Clear();
+                List<AiProfile> visible = _workingSettings.GetVisibleAiProfiles();
                 int targetIdx = 0;
-                for (int i = 0; i < _workingSettings.AiProfiles.Count; i++)
+                for (int i = 0; i < visible.Count; i++)
                 {
-                    AiProfile p = _workingSettings.AiProfiles[i];
+                    AiProfile p = visible[i];
                     _aiProfileCombo.Items.Add(new ComboBoxItem
                     {
                         Content = FormatProfileDisplay(p),
@@ -591,7 +715,7 @@ namespace WinToys.UI
                 {
                     _aiProfileCombo.SelectedIndex = targetIdx;
                 }
-                _deleteAiProfileBtn.IsEnabled = (_workingSettings.AiProfiles.Count > 1);
+                _deleteAiProfileBtn.IsEnabled = (visible.Count > 1);
             }
             finally
             {
@@ -603,15 +727,30 @@ namespace WinToys.UI
         {
             if (profile == null) return;
             string name = (_aiProfileNameBox.Text ?? "").Trim();
+            ComboBoxItem sel = _aiProviderCombo.SelectedItem as ComboBoxItem;
+            string provider = sel != null ? (sel.Tag as string) : "free";
+            string apiUrl = (_aiUrlBox.Text ?? "").Trim();
+            string apiKey = (_aiKeyBox.Text ?? "").Trim();
+            string model = (_aiModelBox.Text ?? "").Trim();
+
+            bool changed = (!string.IsNullOrEmpty(name) && name != profile.Name) ||
+                           provider != profile.Provider ||
+                           apiUrl != (profile.ApiUrl ?? "") ||
+                           apiKey != (profile.ApiKey ?? "") ||
+                           model != (profile.Model ?? "");
+
             if (!string.IsNullOrEmpty(name))
             {
                 profile.Name = name;
             }
-            ComboBoxItem sel = _aiProviderCombo.SelectedItem as ComboBoxItem;
-            profile.Provider = sel != null ? (sel.Tag as string) : "free";
-            profile.ApiUrl = (_aiUrlBox.Text ?? "").Trim();
-            profile.ApiKey = (_aiKeyBox.Text ?? "").Trim();
-            profile.Model = (_aiModelBox.Text ?? "").Trim();
+            profile.Provider = provider;
+            profile.ApiUrl = apiUrl;
+            profile.ApiKey = apiKey;
+            profile.Model = model;
+            if (changed || profile.UpdatedAtMs <= 0)
+            {
+                profile.UpdatedAtMs = SettingsService.NowUnixMs();
+            }
         }
 
         private void LoadProfileToEditor(AiProfile profile)
@@ -643,11 +782,12 @@ namespace WinToys.UI
             string targetId = selItem != null ? (selItem.Tag as string) : null;
             if (string.IsNullOrEmpty(targetId)) return;
 
-            for (int i = 0; i < _workingSettings.AiProfiles.Count; i++)
+            List<AiProfile> visible = _workingSettings.GetVisibleAiProfiles();
+            for (int i = 0; i < visible.Count; i++)
             {
-                if (string.Equals(_workingSettings.AiProfiles[i].Id, targetId, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(visible[i].Id, targetId, StringComparison.OrdinalIgnoreCase))
                 {
-                    _editingProfile = _workingSettings.AiProfiles[i];
+                    _editingProfile = visible[i];
                     _workingSettings.ActiveAiProfileId = _editingProfile.Id;
                     LoadProfileToEditor(_editingProfile);
                     break;
@@ -658,10 +798,10 @@ namespace WinToys.UI
             _isSyncingAiUi = true;
             try
             {
-                for (int i = 0; i < _aiProfileCombo.Items.Count && i < _workingSettings.AiProfiles.Count; i++)
+                for (int i = 0; i < _aiProfileCombo.Items.Count && i < visible.Count; i++)
                 {
                     ComboBoxItem item = _aiProfileCombo.Items[i] as ComboBoxItem;
-                    if (item != null) item.Content = FormatProfileDisplay(_workingSettings.AiProfiles[i]);
+                    if (item != null) item.Content = FormatProfileDisplay(visible[i]);
                 }
             }
             finally
@@ -674,13 +814,15 @@ namespace WinToys.UI
         {
             SaveEditorToProfile(_editingProfile);
 
+            List<AiProfile> visible = _workingSettings.GetVisibleAiProfiles();
             AiProfile newProfile = new AiProfile();
             newProfile.Id = "ai-" + Guid.NewGuid().ToString("N").Substring(0, 8);
-            newProfile.Name = "新 AI 配置 " + (_workingSettings.AiProfiles.Count + 1);
+            newProfile.Name = "新 AI 配置 " + (visible.Count + 1);
             newProfile.Provider = "custom";
             newProfile.ApiUrl = "";
             newProfile.ApiKey = "";
             newProfile.Model = "deepseek-chat";
+            newProfile.UpdatedAtMs = SettingsService.NowUnixMs();
 
             _workingSettings.AiProfiles.Add(newProfile);
             _workingSettings.ActiveAiProfileId = newProfile.Id;
@@ -696,20 +838,129 @@ namespace WinToys.UI
 
         private void OnDeleteAiProfileClicked(object sender, RoutedEventArgs e)
         {
-            if (_workingSettings.AiProfiles.Count <= 1 || _editingProfile == null) return;
+            List<AiProfile> visible = _workingSettings.GetVisibleAiProfiles();
+            if (visible.Count <= 1 || _editingProfile == null) return;
 
-            int removeIdx = _workingSettings.AiProfiles.IndexOf(_editingProfile);
+            int removeIdx = visible.IndexOf(_editingProfile);
             if (removeIdx < 0) return;
 
-            _workingSettings.AiProfiles.RemoveAt(removeIdx);
-            int nextIdx = Math.Min(removeIdx, _workingSettings.AiProfiles.Count - 1);
-            _editingProfile = _workingSettings.AiProfiles[nextIdx];
+            long nowMs = SettingsService.NowUnixMs();
+            _editingProfile.DeletedAtMs = nowMs;
+            _editingProfile.UpdatedAtMs = nowMs;
+
+            List<AiProfile> remaining = _workingSettings.GetVisibleAiProfiles();
+            int nextIdx = Math.Min(removeIdx, remaining.Count - 1);
+            _editingProfile = remaining[nextIdx];
             _workingSettings.ActiveAiProfileId = _editingProfile.Id;
 
             RebuildAiProfileCombo(_editingProfile.Id);
             LoadProfileToEditor(_editingProfile);
             _aiStatusText.Text = "已删除所选配置（点击“保存并应用”后生效）。";
             _aiStatusText.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+        }
+
+        private void RefreshAccountStatusUi()
+        {
+            if (_workingSettings.IsLoggedIn)
+            {
+                string nick = string.IsNullOrEmpty(_workingSettings.UserNickname) ? "微信用户" : _workingSettings.UserNickname;
+                string lastSync = string.IsNullOrEmpty(_workingSettings.LastSyncTimeText) ? "尚未同步" : _workingSettings.LastSyncTimeText;
+                _accountStatusText.Text = string.Format("已登录: {0} · 上次同步: {1}", nick, lastSync);
+                _accountStatusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                _wechatLoginBtn.Visibility = Visibility.Collapsed;
+                _syncNowBtn.Visibility = Visibility.Visible;
+                _logoutBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _accountStatusText.Text = "未登录（本地模式正常运行；登录后可云端同步收藏与配置）";
+                _accountStatusText.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+                _wechatLoginBtn.Visibility = Visibility.Visible;
+                _syncNowBtn.Visibility = Visibility.Collapsed;
+                _logoutBtn.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private async void OnWeChatLoginClicked(object sender, RoutedEventArgs e)
+        {
+            if (_cloudSync == null) return;
+            string srvUrl = CloudSyncService.NormalizeServerUrl(_serverUrlBox.Text);
+            _workingSettings.ServerUrl = srvUrl;
+
+            WeChatLoginWindow loginDlg = new WeChatLoginWindow(_cloudSync, srvUrl);
+            loginDlg.Owner = this;
+            if (loginDlg.ShowDialog() == true && !string.IsNullOrEmpty(loginDlg.LoggedInToken))
+            {
+                _workingSettings.AuthToken = loginDlg.LoggedInToken;
+                _workingSettings.UserNickname = loginDlg.LoggedInNickname;
+                _workingSettings.UserOpenId = loginDlg.LoggedInOpenId;
+                _workingSettings.AutoSyncEnabled = (_autoSyncCheck.IsChecked == true);
+                _workingSettings.SyncIncludeApiKeys = (_syncKeysCheck.IsChecked == true);
+                SettingsService.Save(_workingSettings);
+                RefreshAccountStatusUi();
+
+                await PerformManualSyncAsync();
+            }
+        }
+
+        private async void OnSyncNowClicked(object sender, RoutedEventArgs e)
+        {
+            await PerformManualSyncAsync();
+        }
+
+        private async System.Threading.Tasks.Task PerformManualSyncAsync()
+        {
+            if (_cloudSync == null || !_workingSettings.IsLoggedIn) return;
+            _syncNowBtn.IsEnabled = false;
+            _accountStatusText.Text = "正在同步云端数据...";
+            _accountStatusText.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
+
+            _workingSettings.ServerUrl = CloudSyncService.NormalizeServerUrl(_serverUrlBox.Text);
+            _workingSettings.AutoSyncEnabled = (_autoSyncCheck.IsChecked == true);
+            _workingSettings.SyncIncludeApiKeys = (_syncKeysCheck.IsChecked == true);
+            SaveEditorToProfile(_editingProfile);
+            _workingSettings.SyncActiveAiProfileToLegacy();
+
+            SyncResult res = await _cloudSync.SyncNowAsync(_workingSettings, _aiFavorites);
+            _syncNowBtn.IsEnabled = true;
+
+            if (res.Success)
+            {
+                _editingProfile = _workingSettings.GetActiveAiProfile();
+                RebuildAiProfileCombo(_editingProfile != null ? _editingProfile.Id : null);
+                LoadProfileToEditor(_editingProfile);
+                if (res.HotkeyChanged)
+                {
+                    _pendingModifiers = _workingSettings.HotkeyModifiers;
+                    _pendingVk = _workingSettings.HotkeyVk;
+                    UpdateHotkeyDisplay();
+                }
+                if (_onSaved != null) _onSaved(_workingSettings);
+                RefreshAccountStatusUi();
+                ToastWindow.ShowMessage(string.Format("同步成功：{0} 条收藏 · {1} 个 AI 配置", res.FavoritesCount, res.ProfilesCount));
+            }
+            else
+            {
+                if (res.Unauthorized)
+                {
+                    _workingSettings.AuthToken = "";
+                    SettingsService.Save(_workingSettings);
+                    RefreshAccountStatusUi();
+                }
+                _accountStatusText.Text = "同步失败: " + (res.ErrorMessage ?? "未知错误");
+                _accountStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+            }
+        }
+
+        private void OnLogoutClicked(object sender, RoutedEventArgs e)
+        {
+            _workingSettings.AuthToken = "";
+            _workingSettings.UserNickname = "";
+            _workingSettings.UserOpenId = "";
+            SettingsService.Save(_workingSettings);
+            if (_onSaved != null) _onSaved(_workingSettings);
+            RefreshAccountStatusUi();
+            ToastWindow.ShowMessage("已退出微信账号登录（本地数据保留）");
         }
 
         private void OnSaveClicked(object sender, RoutedEventArgs e)
@@ -750,6 +1001,10 @@ namespace WinToys.UI
 
             SaveEditorToProfile(_editingProfile);
             _workingSettings.SyncActiveAiProfileToLegacy();
+            _workingSettings.ServerUrl = CloudSyncService.NormalizeServerUrl(_serverUrlBox.Text);
+            _workingSettings.AutoSyncEnabled = (_autoSyncCheck.IsChecked == true);
+            _workingSettings.SyncIncludeApiKeys = (_syncKeysCheck.IsChecked == true);
+            _workingSettings.SettingsUpdatedAtMs = SettingsService.NowUnixMs();
 
             SettingsService.Save(_workingSettings);
 

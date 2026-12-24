@@ -16,6 +16,8 @@ namespace WinToys.Models
         public string ApiUrl { get; set; }
         public string ApiKey { get; set; }
         public string Model { get; set; }
+        public long UpdatedAtMs { get; set; }
+        public long DeletedAtMs { get; set; }
 
         public AiProfile()
         {
@@ -25,6 +27,8 @@ namespace WinToys.Models
             ApiUrl = "";
             ApiKey = "";
             Model = "deepseek-chat";
+            UpdatedAtMs = 0;
+            DeletedAtMs = 0;
         }
 
         public AiProfile Clone()
@@ -36,6 +40,8 @@ namespace WinToys.Models
             copy.ApiUrl = this.ApiUrl;
             copy.ApiKey = this.ApiKey;
             copy.Model = this.Model;
+            copy.UpdatedAtMs = this.UpdatedAtMs;
+            copy.DeletedAtMs = this.DeletedAtMs;
             return copy;
         }
     }
@@ -56,6 +62,16 @@ namespace WinToys.Models
         public string ActiveAiProfileId { get; set; }
         public List<AiProfile> AiProfiles { get; set; }
 
+        // Cloud Sync & WeChat Account Settings
+        public string ServerUrl { get; set; }
+        public string AuthToken { get; set; }
+        public string UserNickname { get; set; }
+        public string UserOpenId { get; set; }
+        public bool AutoSyncEnabled { get; set; }
+        public bool SyncIncludeApiKeys { get; set; }
+        public string LastSyncTimeText { get; set; }
+        public long SettingsUpdatedAtMs { get; set; }
+
         public AppSettings()
         {
             HotkeyModifiers = 0x0001; // MOD_ALT
@@ -71,7 +87,20 @@ namespace WinToys.Models
             AiModel = "deepseek-chat";
             ActiveAiProfileId = "free-default";
             AiProfiles = new List<AiProfile>();
+            ServerUrl = "http://127.0.0.1:3000";
+            AuthToken = "";
+            UserNickname = "";
+            UserOpenId = "";
+            AutoSyncEnabled = true;
+            SyncIncludeApiKeys = true;
+            LastSyncTimeText = "";
+            SettingsUpdatedAtMs = 0;
             EnsureAiProfilesInitialized();
+        }
+
+        public bool IsLoggedIn
+        {
+            get { return !string.IsNullOrWhiteSpace(AuthToken); }
         }
 
         public AppSettings Clone()
@@ -89,6 +118,14 @@ namespace WinToys.Models
             copy.AiApiKey = this.AiApiKey;
             copy.AiModel = this.AiModel;
             copy.ActiveAiProfileId = this.ActiveAiProfileId;
+            copy.ServerUrl = this.ServerUrl;
+            copy.AuthToken = this.AuthToken;
+            copy.UserNickname = this.UserNickname;
+            copy.UserOpenId = this.UserOpenId;
+            copy.AutoSyncEnabled = this.AutoSyncEnabled;
+            copy.SyncIncludeApiKeys = this.SyncIncludeApiKeys;
+            copy.LastSyncTimeText = this.LastSyncTimeText;
+            copy.SettingsUpdatedAtMs = this.SettingsUpdatedAtMs;
             copy.AiProfiles = new List<AiProfile>();
             if (this.AiProfiles != null)
             {
@@ -111,7 +148,8 @@ namespace WinToys.Models
                 AiProfiles = new List<AiProfile>();
             }
 
-            if (AiProfiles.Count == 0)
+            List<AiProfile> visible = GetVisibleAiProfiles();
+            if (visible.Count == 0)
             {
                 AiProfile freeProfile = new AiProfile();
                 freeProfile.Id = "free-default";
@@ -120,6 +158,7 @@ namespace WinToys.Models
                 freeProfile.ApiUrl = "";
                 freeProfile.ApiKey = "";
                 freeProfile.Model = "";
+                freeProfile.UpdatedAtMs = SettingsService.NowUnixMs();
                 AiProfiles.Add(freeProfile);
 
                 bool hadLegacyCustom = string.Equals(AiProvider, "custom", StringComparison.OrdinalIgnoreCase) ||
@@ -133,6 +172,7 @@ namespace WinToys.Models
                     migrated.ApiUrl = AiApiUrl ?? "";
                     migrated.ApiKey = AiApiKey ?? "";
                     migrated.Model = string.IsNullOrWhiteSpace(AiModel) ? "deepseek-chat" : AiModel;
+                    migrated.UpdatedAtMs = SettingsService.NowUnixMs();
                     AiProfiles.Add(migrated);
                     if (string.Equals(AiProvider, "custom", StringComparison.OrdinalIgnoreCase))
                     {
@@ -147,23 +187,39 @@ namespace WinToys.Models
                 if (string.IsNullOrWhiteSpace(p.Id)) p.Id = "profile-" + (i + 1);
                 if (string.IsNullOrWhiteSpace(p.Name)) p.Name = "AI 配置 " + (i + 1);
                 if (string.IsNullOrWhiteSpace(p.Provider)) p.Provider = "free";
+                if (p.UpdatedAtMs <= 0) p.UpdatedAtMs = 1;
             }
 
             SyncActiveAiProfileToLegacy();
         }
 
+        public List<AiProfile> GetVisibleAiProfiles()
+        {
+            List<AiProfile> list = new List<AiProfile>();
+            if (AiProfiles == null) return list;
+            for (int i = 0; i < AiProfiles.Count; i++)
+            {
+                if (AiProfiles[i] != null && AiProfiles[i].DeletedAtMs <= 0)
+                {
+                    list.Add(AiProfiles[i]);
+                }
+            }
+            return list;
+        }
+
         public AiProfile GetActiveAiProfile()
         {
-            if (AiProfiles != null && AiProfiles.Count > 0)
+            List<AiProfile> visible = GetVisibleAiProfiles();
+            if (visible.Count > 0)
             {
-                for (int i = 0; i < AiProfiles.Count; i++)
+                for (int i = 0; i < visible.Count; i++)
                 {
-                    if (string.Equals(AiProfiles[i].Id, ActiveAiProfileId, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(visible[i].Id, ActiveAiProfileId, StringComparison.OrdinalIgnoreCase))
                     {
-                        return AiProfiles[i];
+                        return visible[i];
                     }
                 }
-                return AiProfiles[0];
+                return visible[0];
             }
             return null;
         }
@@ -184,6 +240,12 @@ namespace WinToys.Models
     {
         private const string RunRegistryKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string AppRegistryName = "WinToys";
+        private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        public static long NowUnixMs()
+        {
+            return (long)(DateTime.UtcNow - UnixEpoch).TotalMilliseconds;
+        }
 
         public static string SettingsDirectory
         {
@@ -233,6 +295,10 @@ namespace WinToys.Models
             if (string.IsNullOrEmpty(settings.AiProvider))
             {
                 settings.AiProvider = "free";
+            }
+            if (string.IsNullOrWhiteSpace(settings.ServerUrl))
+            {
+                settings.ServerUrl = "http://127.0.0.1:3000";
             }
             settings.EnsureAiProfilesInitialized();
 

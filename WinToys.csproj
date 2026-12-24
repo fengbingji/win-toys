@@ -39,9 +39,11 @@
     <Compile Include="src\Services\TranslatorService.cs" />
     <Compile Include="src\Services\AiChatService.cs" />
     <Compile Include="src\Services\AiFavoritesService.cs" />
+    <Compile Include="src\Services\CloudSyncService.cs" />
     <Compile Include="src\Services\MarkdownRenderer.cs" />
     <Compile Include="src\UI\UiThemeHelper.cs" />
     <Compile Include="src\UI\ToastWindow.cs" />
+    <Compile Include="src\UI\WeChatLoginWindow.cs" />
     <Compile Include="src\UI\SettingsWindow.cs" />
     <Compile Include="src\UI\LauncherWindow.cs" />
     <Compile Include="src\App.cs" />

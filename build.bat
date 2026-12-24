@@ -29,9 +29,11 @@ if not exist "%~dp0build" mkdir "%~dp0build"
   "%~dp0src\Services\TranslatorService.cs" ^
   "%~dp0src\Services\AiChatService.cs" ^
   "%~dp0src\Services\AiFavoritesService.cs" ^
+  "%~dp0src\Services\CloudSyncService.cs" ^
   "%~dp0src\Services\MarkdownRenderer.cs" ^
   "%~dp0src\UI\UiThemeHelper.cs" ^
   "%~dp0src\UI\ToastWindow.cs" ^
+  "%~dp0src\UI\WeChatLoginWindow.cs" ^
   "%~dp0src\UI\SettingsWindow.cs" ^
   "%~dp0src\UI\LauncherWindow.cs" ^
   "%~dp0src\App.cs"

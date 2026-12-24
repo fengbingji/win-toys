@@ -15,6 +15,8 @@ namespace WinToys.Services
         public string ProviderLabel { get; set; }
         public string ModelUsed { get; set; }
         public string CreatedAt { get; set; }
+        public long UpdatedAtMs { get; set; }
+        public long DeletedAtMs { get; set; }
 
         public AiFavoriteItem()
         {
@@ -24,6 +26,8 @@ namespace WinToys.Services
             ProviderLabel = "";
             ModelUsed = "";
             CreatedAt = "";
+            UpdatedAtMs = 0;
+            DeletedAtMs = 0;
         }
     }
 
@@ -33,6 +37,8 @@ namespace WinToys.Services
         private readonly PinyinService _pinyin;
         private readonly object _lock = new object();
         private List<AiFavoriteItem> _items = new List<AiFavoriteItem>();
+
+        public event Action FavoritesChanged;
 
         public AiFavoritesService(PinyinService pinyin)
             : this(pinyin, Path.Combine(SettingsService.SettingsDirectory, "ai_favorites.json"))
@@ -50,7 +56,15 @@ namespace WinToys.Services
         {
             get
             {
-                lock (_lock) { return _items.Count; }
+                lock (_lock)
+                {
+                    int cnt = 0;
+                    for (int i = 0; i < _items.Count; i++)
+                    {
+                        if (_items[i].DeletedAtMs <= 0) cnt++;
+                    }
+                    return cnt;
+                }
             }
         }
 
@@ -93,6 +107,10 @@ namespace WinToys.Services
                                 {
                                     item.Id = Guid.NewGuid().ToString("N").Substring(0, 10);
                                 }
+                                if (item.UpdatedAtMs <= 0)
+                                {
+                                    item.UpdatedAtMs = 1;
+                                }
                                 _items.Add(item);
                             }
                         }
@@ -124,7 +142,52 @@ namespace WinToys.Services
         {
             lock (_lock)
             {
-                return new List<AiFavoriteItem>(_items);
+                List<AiFavoriteItem> active = new List<AiFavoriteItem>();
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    if (_items[i].DeletedAtMs <= 0) active.Add(_items[i]);
+                }
+                return active;
+            }
+        }
+
+        public List<AiFavoriteItem> ExportAllForSync()
+        {
+            lock (_lock)
+            {
+                List<AiFavoriteItem> copy = new List<AiFavoriteItem>(_items.Count);
+                for (int i = 0; i < _items.Count; i++)
+                {
+                    AiFavoriteItem src = _items[i];
+                    copy.Add(new AiFavoriteItem
+                    {
+                        Id = src.Id,
+                        Question = src.Question,
+                        AnswerMarkdown = src.AnswerMarkdown,
+                        ProviderLabel = src.ProviderLabel,
+                        ModelUsed = src.ModelUsed,
+                        CreatedAt = src.CreatedAt,
+                        UpdatedAtMs = src.UpdatedAtMs,
+                        DeletedAtMs = src.DeletedAtMs
+                    });
+                }
+                return copy;
+            }
+        }
+
+        public void ApplySyncedItems(List<AiFavoriteItem> merged)
+        {
+            if (merged == null) return;
+            lock (_lock)
+            {
+                merged.Sort(delegate(AiFavoriteItem a, AiFavoriteItem b)
+                {
+                    int cmp = string.Compare(b.CreatedAt ?? "", a.CreatedAt ?? "", StringComparison.Ordinal);
+                    if (cmp != 0) return cmp;
+                    return b.UpdatedAtMs.CompareTo(a.UpdatedAtMs);
+                });
+                _items = merged;
+                SaveLocked();
             }
         }
 
@@ -137,6 +200,7 @@ namespace WinToys.Services
             {
                 for (int i = 0; i < _items.Count; i++)
                 {
+                    if (_items[i].DeletedAtMs > 0) continue;
                     if (string.Equals((_items[i].Question ?? "").Trim(), q, StringComparison.Ordinal) &&
                         string.Equals((_items[i].AnswerMarkdown ?? "").Trim(), a, StringComparison.Ordinal))
                     {
@@ -164,18 +228,23 @@ namespace WinToys.Services
 
             string q = question.Trim();
             string a = answerMarkdown.Trim();
+            long nowMs = SettingsService.NowUnixMs();
+            AiFavoriteItem result = null;
 
             lock (_lock)
             {
                 for (int i = 0; i < _items.Count; i++)
                 {
+                    if (_items[i].DeletedAtMs > 0) continue;
                     if (string.Equals((_items[i].Question ?? "").Trim(), q, StringComparison.Ordinal) &&
                         string.Equals((_items[i].AnswerMarkdown ?? "").Trim(), a, StringComparison.Ordinal))
                     {
-                        _items.RemoveAt(i);
+                        _items[i].DeletedAtMs = nowMs;
+                        _items[i].UpdatedAtMs = nowMs;
                         SaveLocked();
                         isNowFavorited = false;
-                        return null;
+                        result = null;
+                        goto Notify;
                     }
                 }
 
@@ -186,40 +255,52 @@ namespace WinToys.Services
                     AnswerMarkdown = a,
                     ProviderLabel = providerLabel ?? "AI",
                     ModelUsed = modelUsed ?? "",
-                    CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+                    CreatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
+                    UpdatedAtMs = nowMs,
+                    DeletedAtMs = 0
                 };
                 _items.Insert(0, added);
                 SaveLocked();
                 isNowFavorited = true;
-                return added;
+                result = added;
             }
+
+        Notify:
+            Action handler = FavoritesChanged;
+            if (handler != null) handler();
+            return result;
         }
 
         public bool RemoveById(string id)
         {
             if (string.IsNullOrEmpty(id)) return false;
+            bool removed = false;
+            long nowMs = SettingsService.NowUnixMs();
             lock (_lock)
             {
                 for (int i = 0; i < _items.Count; i++)
                 {
-                    if (string.Equals(_items[i].Id, id, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(_items[i].Id, id, StringComparison.OrdinalIgnoreCase) && _items[i].DeletedAtMs <= 0)
                     {
-                        _items.RemoveAt(i);
+                        _items[i].DeletedAtMs = nowMs;
+                        _items[i].UpdatedAtMs = nowMs;
                         SaveLocked();
-                        return true;
+                        removed = true;
+                        break;
                     }
                 }
             }
-            return false;
+            if (removed)
+            {
+                Action handler = FavoritesChanged;
+                if (handler != null) handler();
+            }
+            return removed;
         }
 
         public List<AiFavoriteItem> Search(string rawQuery, int maxResults)
         {
-            List<AiFavoriteItem> snapshot;
-            lock (_lock)
-            {
-                snapshot = new List<AiFavoriteItem>(_items);
-            }
+            List<AiFavoriteItem> snapshot = GetAll();
 
             string query = (rawQuery ?? "").Trim();
             if (query.Length == 0)

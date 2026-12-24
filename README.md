@@ -27,6 +27,10 @@
   - 输入 `| 中文`（如 `|今天天气真好`）翻译为英文。
   - 输入 `|| 外文`（如 `||hello world`）自动识别并翻译为中文。
   - 下拉框展示译文及备选结果，按 `Enter` 或点击即可复制译文。
+- **微信登录与宝塔云端同步（`cloud-sync` 分支）**：
+  - 支持免登录本地独立使用；在设置页可通过**微信扫码登录**（已预留标准微信开放平台 OAuth2 接口，未填 AppID 时自动提供模拟扫码确认页方便测试）。
+  - 登录后支持**多设备双向增量同步**：同步 AI 收藏夹（含删除同步标记）、多套 AI 配置方案与常用设置；可自由勾选“同步时包含 API Key”，服务端使用 AES-256-GCM 加密存储密钥；开机自启保持本机独立。
+  - 服务端源码位于 `server/`（Node.js + MySQL），附带 [DEPLOY_BAOTA.md](server/DEPLOY_BAOTA.md) 宝塔面板部署指南。
 - **系统托盘与开机自启**：
   - 托盘图标右键菜单支持打开输入框、进入设置、刷新应用索引、切换开机自动运行与退出。
 
@@ -35,6 +39,7 @@
 ```bat
 build.bat
 run_tests.bat
+package_release.bat
 ```
 
-编译产物位于 `build\WinToys.exe`，配置文件保存于 `%APPDATA%\WinToys\settings.json`。
+编译产物位于 `build\WinToys.exe`，绿色分发压缩包位于 `dist\WinToys-Portable.zip`，配置文件保存于 `%APPDATA%\WinToys\settings.json`。

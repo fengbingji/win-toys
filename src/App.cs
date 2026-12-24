@@ -23,9 +23,11 @@ namespace WinToys
         private TranslatorService _translator;
         private AiChatService _aiChat;
         private AiFavoritesService _aiFavorites;
+        private CloudSyncService _cloudSync;
         private HotkeyManager _hotkeyManager;
         private LauncherWindow _launcher;
         private SettingsWindow _settingsWindow;
+        private Timer _autoSyncDebounceTimer;
 
         private Forms.NotifyIcon _trayIcon;
         private Forms.ToolStripMenuItem _openMenuItem;
@@ -44,7 +46,16 @@ namespace WinToys
             _translator = new TranslatorService();
             _aiChat = new AiChatService();
             _aiFavorites = new AiFavoritesService(_pinyin);
+            _cloudSync = new CloudSyncService();
             _hotkeyManager = new HotkeyManager();
+
+            _aiFavorites.FavoritesChanged += delegate()
+            {
+                if (_settings != null && _settings.IsLoggedIn && _settings.AutoSyncEnabled)
+                {
+                    ScheduleAutoSync(2500);
+                }
+            };
 
             _launcher = new LauncherWindow(
                 _indexer,
@@ -76,6 +87,11 @@ namespace WinToys
             // Scan Desktop, Start Menu, and common folders asynchronously on startup
             _indexer.RefreshAsync();
             _folderIndexer.RefreshAsync();
+
+            if (_settings.IsLoggedIn && _settings.AutoSyncEnabled)
+            {
+                ScheduleAutoSync(1500);
+            }
 
             if (!hkOk)
             {
@@ -124,6 +140,20 @@ namespace WinToys
                 }));
             };
             menu.Items.Add(favMenuItem);
+
+            Forms.ToolStripMenuItem syncMenuItem = new Forms.ToolStripMenuItem("立即同步云端数据");
+            syncMenuItem.Click += delegate(object s, EventArgs e)
+            {
+                if (!_settings.IsLoggedIn)
+                {
+                    ToastWindow.ShowMessage("请先在设置中扫码登录微信账号");
+                    _launcher.Dispatcher.BeginInvoke(new Action(OpenSettings));
+                    return;
+                }
+                ToastWindow.ShowMessage("正在同步云端数据...");
+                RunSyncAsync(true);
+            };
+            menu.Items.Add(syncMenuItem);
 
             Forms.ToolStripMenuItem settingsItem = new Forms.ToolStripMenuItem("设置...");
             settingsItem.Click += delegate(object s, EventArgs e)
@@ -219,6 +249,8 @@ namespace WinToys
                 _indexer,
                 _folderIndexer,
                 _aiChat,
+                _aiFavorites,
+                _cloudSync,
                 delegate(AppSettings updated)
                 {
                     _settings = updated.Clone();
@@ -228,6 +260,10 @@ namespace WinToys
                     {
                         _autoStartMenuItem.Checked = _settings.AutoStart;
                     }
+                    if (_settings.IsLoggedIn && _settings.AutoSyncEnabled)
+                    {
+                        ScheduleAutoSync(1200);
+                    }
                 });
             _settingsWindow.Closed += delegate(object s, EventArgs e)
             {
@@ -235,6 +271,66 @@ namespace WinToys
             };
             _settingsWindow.Show();
             _settingsWindow.Activate();
+        }
+
+        private void ScheduleAutoSync(int delayMs)
+        {
+            if (_exiting) return;
+            if (_autoSyncDebounceTimer == null)
+            {
+                _autoSyncDebounceTimer = new Timer(delegate(object state)
+                {
+                    RunSyncAsync(false);
+                }, null, delayMs, Timeout.Infinite);
+            }
+            else
+            {
+                _autoSyncDebounceTimer.Change(delayMs, Timeout.Infinite);
+            }
+        }
+
+        private void RunSyncAsync(bool showToastOnResult)
+        {
+            if (_exiting || _cloudSync == null || _settings == null || !_settings.IsLoggedIn) return;
+            AppSettings snapshot = _settings.Clone();
+
+            System.Threading.Tasks.Task.Run(async delegate()
+            {
+                SyncResult res = await _cloudSync.SyncNowAsync(snapshot, _aiFavorites).ConfigureAwait(false);
+                if (_exiting) return;
+
+                if (res.Success)
+                {
+                    _launcher.Dispatcher.Invoke(new Action(delegate()
+                    {
+                        _settings = snapshot.Clone();
+                        if (res.HotkeyChanged && _hotkeyManager != null)
+                        {
+                            string dummy;
+                            _hotkeyManager.Register(_settings.HotkeyModifiers, _settings.HotkeyVk, out dummy);
+                            UpdateTrayTooltip();
+                            UpdateOpenMenuText();
+                        }
+                        if (showToastOnResult)
+                        {
+                            ToastWindow.ShowMessage(string.Format("云端同步完成：{0} 条收藏 · {1} 个 AI 配置", res.FavoritesCount, res.ProfilesCount));
+                        }
+                    }));
+                }
+                else if (res.Unauthorized)
+                {
+                    _launcher.Dispatcher.Invoke(new Action(delegate()
+                    {
+                        _settings.AuthToken = "";
+                        SettingsService.Save(_settings);
+                        ToastWindow.ShowMessage("微信登录状态已过期，请前往设置重新扫码登录");
+                    }));
+                }
+                else if (showToastOnResult)
+                {
+                    ToastWindow.ShowMessage("同步失败: " + (res.ErrorMessage ?? "未知错误"));
+                }
+            });
         }
 
         private void UpdateTrayTooltip()
@@ -356,6 +452,16 @@ namespace WinToys
             {
                 _aiChat.Dispose();
                 _aiChat = null;
+            }
+            if (_autoSyncDebounceTimer != null)
+            {
+                _autoSyncDebounceTimer.Dispose();
+                _autoSyncDebounceTimer = null;
+            }
+            if (_cloudSync != null)
+            {
+                _cloudSync.Dispose();
+                _cloudSync = null;
             }
         }
     }

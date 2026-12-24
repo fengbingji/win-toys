@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -44,6 +45,7 @@ namespace WinToys.Tests
             TestAiChat();
             TestMarkdownRenderer();
             TestAiFavorites();
+            TestCloudSyncEndToEnd();
             TestHotkeyAndSettings();
             TestUiConstruction();
 
@@ -424,6 +426,124 @@ namespace WinToys.Tests
             }
         }
 
+        private static void TestCloudSyncEndToEnd()
+        {
+            string serverEntry = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..\\server\\src\\index.js"));
+            if (!File.Exists(serverEntry))
+            {
+                Console.WriteLine("[INFO] Server entry not found at " + serverEntry + ", skipping live Node sync test.");
+                return;
+            }
+
+            int port = GetFreeTcpPort();
+            Process nodeProc = null;
+            string favFileA = Path.Combine(Path.GetTempPath(), "wintoy_syncA_" + Guid.NewGuid().ToString("N") + ".json");
+            string favFileB = Path.Combine(Path.GetTempPath(), "wintoy_syncB_" + Guid.NewGuid().ToString("N") + ".json");
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("node", "\"" + serverEntry + "\"");
+                psi.WorkingDirectory = Path.GetDirectoryName(Path.GetDirectoryName(serverEntry));
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.EnvironmentVariables["PORT"] = port.ToString();
+                psi.EnvironmentVariables["USE_MEMORY_STORE"] = "true";
+                psi.EnvironmentVariables["PUBLIC_BASE_URL"] = "http://127.0.0.1:" + port;
+                psi.EnvironmentVariables["APP_LATEST_VERSION"] = "2.0.1";
+                nodeProc = Process.Start(psi);
+
+                string baseUrl = "http://127.0.0.1:" + port;
+                using (CloudSyncService sync = new CloudSyncService())
+                {
+                    // Wait for node server readiness
+                    VersionCheckResult ver = null;
+                    for (int attempt = 0; attempt < 20; attempt++)
+                    {
+                        ver = sync.CheckVersionAsync(baseUrl).GetAwaiter().GetResult();
+                        if (ver != null && ver.Success) break;
+                        Thread.Sleep(150);
+                    }
+                    Assert(ver != null && ver.Success && ver.LatestVersion == "2.0.1", "Cloud version check", ver != null ? ver.ErrorMessage : "");
+
+                    // 1. Create QR ticket -> mock confirm -> poll JWT
+                    QrTicketResult qr = sync.CreateQrTicketAsync(baseUrl).GetAwaiter().GetResult();
+                    Assert(qr != null && qr.Success && !string.IsNullOrEmpty(qr.Ticket) && !string.IsNullOrEmpty(qr.QrPngBase64),
+                        "Cloud WeChat QR ticket & PNG generation", qr != null ? qr.ErrorMessage : "");
+
+                    LoginPollResult p1 = sync.PollLoginAsync(baseUrl, qr.Ticket).GetAwaiter().GetResult();
+                    Assert(p1.Status == "pending", "Cloud QR poll pending before confirm", p1.Status);
+
+                    using (WebClient wc = new WebClient())
+                    {
+                        wc.Headers[HttpRequestHeader.ContentType] = "application/json";
+                        wc.Encoding = Encoding.UTF8;
+                        wc.UploadString(baseUrl + "/api/auth/wechat/mock-confirm", "POST",
+                            "{\"ticket\":\"" + qr.Ticket + "\",\"nickname\":\"云同步测试员\"}");
+                    }
+
+                    LoginPollResult p2 = sync.PollLoginAsync(baseUrl, qr.Ticket).GetAwaiter().GetResult();
+                    Assert(p2.Status == "confirmed" && !string.IsNullOrEmpty(p2.Token) && p2.Nickname == "云同步测试员",
+                        "Cloud QR poll confirmed & JWT issued", p2.ErrorMessage);
+
+                    // 2. Device A adds favorite + custom AI profile with API key and syncs
+                    PinyinService py = new PinyinService();
+                    AiFavoritesService favA = new AiFavoritesService(py, favFileA);
+                    bool isFav;
+                    favA.ToggleFavorite("TCP是什么", "TCP是可靠传输协议", "智谱", "glm-4-flash", out isFav);
+
+                    AppSettings settingsA = new AppSettings();
+                    settingsA.ServerUrl = baseUrl;
+                    settingsA.AuthToken = p2.Token;
+                    settingsA.SyncIncludeApiKeys = true;
+                    settingsA.AiProfiles.Add(new AiProfile
+                    {
+                        Id = "prof-zhipu",
+                        Name = "智谱GLM",
+                        Provider = "custom",
+                        ApiUrl = "https://open.bigmodel.cn/api/paas/v4",
+                        ApiKey = "zhipu-secret-key",
+                        Model = "glm-4-flash",
+                        UpdatedAtMs = SettingsService.NowUnixMs()
+                    });
+                    settingsA.ActiveAiProfileId = "prof-zhipu";
+                    settingsA.SettingsUpdatedAtMs = SettingsService.NowUnixMs();
+
+                    SyncResult resA = sync.SyncNowAsync(settingsA, favA).GetAwaiter().GetResult();
+                    Assert(resA.Success && resA.FavoritesCount == 1, "Device A cloud sync push", resA.ErrorMessage);
+
+                    // 3. Device B (fresh PC) logs in with SyncIncludeApiKeys = false -> pulls fav & profile metadata WITHOUT secret key
+                    AiFavoritesService favB = new AiFavoritesService(py, favFileB);
+                    AppSettings settingsB = new AppSettings();
+                    settingsB.ServerUrl = baseUrl;
+                    settingsB.AuthToken = p2.Token;
+                    settingsB.SyncIncludeApiKeys = false;
+                    settingsB.SettingsUpdatedAtMs = 0;
+
+                    SyncResult resB = sync.SyncNowAsync(settingsB, favB).GetAwaiter().GetResult();
+                    Assert(resB.Success && favB.Count == 1 && favB.GetAll()[0].Question == "TCP是什么",
+                        "Device B pulls favorite from cloud", resB.ErrorMessage);
+                    AiProfile syncedProf = settingsB.GetActiveAiProfile();
+                    Assert(syncedProf != null && syncedProf.Name == "智谱GLM" && string.IsNullOrEmpty(syncedProf.ApiKey),
+                        "Device B pulls profile without API key when opt-out", "");
+
+                    // 4. Device A deletes favorite -> tombstone syncs to Device B
+                    favA.RemoveById(favA.GetAll()[0].Id);
+                    sync.SyncNowAsync(settingsA, favA).GetAwaiter().GetResult();
+                    sync.SyncNowAsync(settingsB, favB).GetAwaiter().GetResult();
+                    Assert(favB.Count == 0, "Device B receives soft-delete tombstone", "");
+                }
+            }
+            finally
+            {
+                if (nodeProc != null && !nodeProc.HasExited)
+                {
+                    try { nodeProc.Kill(); } catch { }
+                }
+                try { if (File.Exists(favFileA)) File.Delete(favFileA); } catch { }
+                try { if (File.Exists(favFileB)) File.Delete(favFileB); } catch { }
+            }
+        }
+
         private static int GetFreeTcpPort()
         {
             TcpListener tl = new TcpListener(IPAddress.Loopback, 0);
@@ -459,13 +579,19 @@ namespace WinToys.Tests
                 FolderIndexerService fi = new FolderIndexerService(py);
                 PowerActionService pas = new PowerActionService(py);
                 AiFavoritesService favs = new AiFavoritesService(py, Path.Combine(Path.GetTempPath(), "wintoy_ui_fav_" + Guid.NewGuid().ToString("N") + ".json"));
-                AppSettings settings = new AppSettings();
-                LauncherWindow lw = new LauncherWindow(indexer, fi, pas, ts, ai, favs, delegate() { return settings; }, null);
-                Assert(lw != null, "LauncherWindow XAML/UI construction", "");
-                SettingsWindow sw = new SettingsWindow(settings, hm, indexer, fi, ai, null);
-                Assert(sw != null, "SettingsWindow UI construction", "");
-                lw.Close();
-                sw.Close();
+                using (CloudSyncService sync = new CloudSyncService())
+                {
+                    AppSettings settings = new AppSettings();
+                    LauncherWindow lw = new LauncherWindow(indexer, fi, pas, ts, ai, favs, delegate() { return settings; }, null);
+                    Assert(lw != null, "LauncherWindow XAML/UI construction", "");
+                    SettingsWindow sw = new SettingsWindow(settings, hm, indexer, fi, ai, favs, sync, null);
+                    Assert(sw != null, "SettingsWindow UI construction", "");
+                    WeChatLoginWindow wl = new WeChatLoginWindow(sync, "http://127.0.0.1:3000");
+                    Assert(wl != null, "WeChatLoginWindow UI construction", "");
+                    lw.Close();
+                    sw.Close();
+                    wl.Close();
+                }
             }
         }
     }
