@@ -1,0 +1,883 @@
+using System;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using WinToys.Models;
+using WinToys.Services;
+
+namespace WinToys.UI
+{
+    public sealed class SettingsWindow : Window
+    {
+        private readonly AppSettings _workingSettings;
+        private readonly HotkeyManager _hotkeyManager;
+        private readonly AppIndexerService _indexer;
+        private readonly FolderIndexerService _folderIndexer;
+        private readonly AiChatService _aiChat;
+        private readonly Action<AppSettings> _onSaved;
+
+        private TextBox _hotkeyBox;
+        private TextBlock _hotkeyStatusText;
+        private CheckBox _autoStartCheck;
+        private ComboBox _providerCombo;
+        private StackPanel _customApiPanel;
+        private TextBox _customUrlBox;
+        private TextBox _customKeyBox;
+        private TextBox _customModelBox;
+        private ComboBox _aiProfileCombo;
+        private Button _deleteAiProfileBtn;
+        private TextBox _aiProfileNameBox;
+        private ComboBox _aiProviderCombo;
+        private StackPanel _aiCustomPanel;
+        private TextBox _aiUrlBox;
+        private TextBox _aiKeyBox;
+        private TextBox _aiModelBox;
+        private TextBlock _aiStatusText;
+        private AiProfile _editingProfile;
+        private bool _isSyncingAiUi;
+        private TextBlock _indexStatusText;
+
+        private uint _pendingModifiers;
+        private uint _pendingVk;
+
+        public SettingsWindow(
+            AppSettings currentSettings,
+            HotkeyManager hotkeyManager,
+            AppIndexerService indexer,
+            FolderIndexerService folderIndexer,
+            AiChatService aiChat,
+            Action<AppSettings> onSaved)
+        {
+            _workingSettings = currentSettings.Clone();
+            _hotkeyManager = hotkeyManager;
+            _indexer = indexer;
+            _folderIndexer = folderIndexer;
+            _aiChat = aiChat;
+            _onSaved = onSaved;
+
+            _pendingModifiers = _workingSettings.HotkeyModifiers;
+            _pendingVk = _workingSettings.HotkeyVk;
+
+            Title = "WinToys 设置";
+            Width = 510;
+            MaxHeight = 700;
+            SizeToContent = SizeToContent.Height;
+            ResizeMode = ResizeMode.NoResize;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Background = new SolidColorBrush(Color.FromRgb(28, 28, 34));
+            Foreground = new SolidColorBrush(Color.FromRgb(243, 244, 246));
+            FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI");
+
+            UiThemeHelper.ApplyAppWindowIcon(this);
+            UiThemeHelper.ApplyDarkTitleBar(this);
+            UiThemeHelper.ApplyDarkScrollBarResource(this);
+
+            BuildUi();
+            UpdateHotkeyDisplay();
+        }
+
+        private void BuildUi()
+        {
+            StackPanel root = new StackPanel();
+            root.Margin = new Thickness(22, 20, 22, 20);
+
+            TextBlock header = new TextBlock();
+            header.Text = "WinToys 快捷启动器设置";
+            header.FontSize = 18;
+            header.FontWeight = FontWeights.SemiBold;
+            header.Foreground = Brushes.White;
+            header.Margin = new Thickness(0, 0, 0, 16);
+            root.Children.Add(header);
+
+            // Section 1: Hotkey
+            Border hotkeyCard = CreateSectionCard();
+            StackPanel hkStack = new StackPanel();
+            hkStack.Children.Add(CreateLabel("唤醒快捷键", "点击下方输入框并按下新的组合键（例如 Alt + Space 或 Ctrl + Space）"));
+
+            Grid hkGrid = new Grid();
+            hkGrid.Margin = new Thickness(0, 8, 0, 4);
+            hkGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hkGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _hotkeyBox = CreateDarkTextBox();
+            _hotkeyBox.IsReadOnly = true;
+            _hotkeyBox.Cursor = Cursors.Hand;
+            _hotkeyBox.FontWeight = FontWeights.SemiBold;
+            _hotkeyBox.FontSize = 14;
+            _hotkeyBox.PreviewKeyDown += OnHotkeyBoxPreviewKeyDown;
+            _hotkeyBox.GotFocus += delegate(object s, RoutedEventArgs e)
+            {
+                _hotkeyBox.BorderBrush = new SolidColorBrush(Color.FromRgb(0, 120, 212));
+                _hotkeyStatusText.Text = "请按下快捷键组合（至少包含 Alt / Ctrl / Shift / Win 之一）...";
+                _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
+            };
+            _hotkeyBox.LostFocus += delegate(object s, RoutedEventArgs e)
+            {
+                _hotkeyBox.BorderBrush = new SolidColorBrush(Color.FromRgb(64, 68, 82));
+                UpdateHotkeyDisplay();
+            };
+            Grid.SetColumn(_hotkeyBox, 0);
+            hkGrid.Children.Add(_hotkeyBox);
+
+            Button resetHkBtn = CreateSecondaryButton("恢复默认");
+            resetHkBtn.Margin = new Thickness(8, 0, 0, 0);
+            resetHkBtn.Click += delegate(object s, RoutedEventArgs e)
+            {
+                _pendingModifiers = 0x0001;
+                _pendingVk = 0x20;
+                UpdateHotkeyDisplay();
+            };
+            Grid.SetColumn(resetHkBtn, 1);
+            hkGrid.Children.Add(resetHkBtn);
+
+            hkStack.Children.Add(hkGrid);
+
+            _hotkeyStatusText = new TextBlock();
+            _hotkeyStatusText.FontSize = 11.5;
+            _hotkeyStatusText.Margin = new Thickness(0, 4, 0, 0);
+            _hotkeyStatusText.TextWrapping = TextWrapping.Wrap;
+            hkStack.Children.Add(_hotkeyStatusText);
+
+            hotkeyCard.Child = hkStack;
+            root.Children.Add(hotkeyCard);
+
+            // Section 2: Startup
+            Border startupCard = CreateSectionCard();
+            StackPanel stStack = new StackPanel();
+            _autoStartCheck = new CheckBox();
+            _autoStartCheck.IsChecked = _workingSettings.AutoStart;
+            _autoStartCheck.Foreground = new SolidColorBrush(Color.FromRgb(243, 244, 246));
+            _autoStartCheck.FontSize = 13.5;
+            _autoStartCheck.Content = "开机自动启动 WinToys";
+            stStack.Children.Add(_autoStartCheck);
+
+            TextBlock stHint = new TextBlock();
+            stHint.Text = "开启后将在当前用户登录 Windows 时静默启动并驻留系统托盘。";
+            stHint.FontSize = 11.5;
+            stHint.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+            stHint.Margin = new Thickness(22, 4, 0, 0);
+            stStack.Children.Add(stHint);
+
+            startupCard.Child = stStack;
+            root.Children.Add(startupCard);
+
+            // Section 3: Translation
+            Border transCard = CreateSectionCard();
+            StackPanel trStack = new StackPanel();
+            trStack.Children.Add(CreateLabel("翻译服务", "输入框输入“| 中文”译为英文，“|| 外文”译为中文"));
+
+            _providerCombo = new ComboBox();
+            _providerCombo.Margin = new Thickness(0, 8, 0, 0);
+            _providerCombo.Height = 34;
+            _providerCombo.FontSize = 13;
+            UiThemeHelper.ApplyDarkComboBoxTheme(_providerCombo);
+            _providerCombo.Items.Add(new ComboBoxItem { Content = "自动（MyMemory 优先，Google / 有道回退）", Tag = "auto" });
+            _providerCombo.Items.Add(new ComboBoxItem { Content = "MyMemory 翻译", Tag = "mymemory" });
+            _providerCombo.Items.Add(new ComboBoxItem { Content = "Google 翻译", Tag = "google" });
+            _providerCombo.Items.Add(new ComboBoxItem { Content = "自定义 OpenAI 兼容接口", Tag = "custom" });
+
+            SelectTagInCombo(_providerCombo, _workingSettings.TranslateProvider, "auto");
+            _providerCombo.SelectionChanged += delegate(object s, SelectionChangedEventArgs e)
+            {
+                UpdateCustomApiVisibility();
+            };
+            trStack.Children.Add(_providerCombo);
+
+            _customApiPanel = new StackPanel();
+            _customApiPanel.Margin = new Thickness(0, 10, 0, 0);
+
+            _customApiPanel.Children.Add(CreateSubLabel("API Base URL（例如 https://api.openai.com/v1）"));
+            _customUrlBox = CreateDarkTextBox();
+            _customUrlBox.Text = _workingSettings.CustomApiUrl ?? "";
+            _customUrlBox.Margin = new Thickness(0, 4, 0, 8);
+            _customApiPanel.Children.Add(_customUrlBox);
+
+            _customApiPanel.Children.Add(CreateSubLabel("API Key"));
+            _customKeyBox = CreateDarkTextBox();
+            _customKeyBox.Text = _workingSettings.CustomApiKey ?? "";
+            _customKeyBox.Margin = new Thickness(0, 4, 0, 8);
+            _customApiPanel.Children.Add(_customKeyBox);
+
+            _customApiPanel.Children.Add(CreateSubLabel("模型名称（Model）"));
+            _customModelBox = CreateDarkTextBox();
+            _customModelBox.Text = string.IsNullOrEmpty(_workingSettings.CustomModel) ? "gpt-4o-mini" : _workingSettings.CustomModel;
+            _customModelBox.Margin = new Thickness(0, 4, 0, 0);
+            _customApiPanel.Children.Add(_customModelBox);
+
+            trStack.Children.Add(_customApiPanel);
+            UpdateCustomApiVisibility();
+
+            transCard.Child = trStack;
+            root.Children.Add(transCard);
+
+            // Section 3.5: AI Q&A (? / ？)
+            Border aiCard = CreateSectionCard();
+            StackPanel aiStack = new StackPanel();
+            aiStack.Children.Add(CreateLabel("AI 问答（? / ？）", "可保存多套 AI 配置，随时下拉切换当前使用的配置"));
+
+            // Active Profile Switcher + Add / Delete
+            Grid profileBar = new Grid();
+            profileBar.Margin = new Thickness(0, 8, 0, 0);
+            profileBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            profileBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            profileBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _aiProfileCombo = new ComboBox();
+            _aiProfileCombo.Height = 34;
+            _aiProfileCombo.FontSize = 13;
+            UiThemeHelper.ApplyDarkComboBoxTheme(_aiProfileCombo);
+            _aiProfileCombo.SelectionChanged += OnAiProfileSelectionChanged;
+            Grid.SetColumn(_aiProfileCombo, 0);
+            profileBar.Children.Add(_aiProfileCombo);
+
+            Button addProfileBtn = CreateSecondaryButton("+ 新建");
+            addProfileBtn.Height = 34;
+            addProfileBtn.Margin = new Thickness(8, 0, 0, 0);
+            addProfileBtn.Click += OnAddAiProfileClicked;
+            Grid.SetColumn(addProfileBtn, 1);
+            profileBar.Children.Add(addProfileBtn);
+
+            _deleteAiProfileBtn = CreateSecondaryButton("删除");
+            _deleteAiProfileBtn.Height = 34;
+            _deleteAiProfileBtn.Margin = new Thickness(6, 0, 0, 0);
+            _deleteAiProfileBtn.Click += OnDeleteAiProfileClicked;
+            Grid.SetColumn(_deleteAiProfileBtn, 2);
+            profileBar.Children.Add(_deleteAiProfileBtn);
+
+            aiStack.Children.Add(profileBar);
+
+            // Profile Name & Provider Type
+            Grid nameTypeGrid = new Grid();
+            nameTypeGrid.Margin = new Thickness(0, 10, 0, 0);
+            nameTypeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            nameTypeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12, GridUnitType.Pixel) });
+            nameTypeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.3, GridUnitType.Star) });
+
+            StackPanel namePanel = new StackPanel();
+            namePanel.Children.Add(CreateSubLabel("配置名称"));
+            _aiProfileNameBox = CreateDarkTextBox();
+            _aiProfileNameBox.Margin = new Thickness(0, 4, 0, 0);
+            _aiProfileNameBox.TextChanged += delegate(object s, TextChangedEventArgs e)
+            {
+                if (_isSyncingAiUi || _editingProfile == null) return;
+                _editingProfile.Name = (_aiProfileNameBox.Text ?? "").Trim();
+                ComboBoxItem curItem = _aiProfileCombo.SelectedItem as ComboBoxItem;
+                if (curItem != null)
+                {
+                    curItem.Content = FormatProfileDisplay(_editingProfile);
+                }
+            };
+            namePanel.Children.Add(_aiProfileNameBox);
+            Grid.SetColumn(namePanel, 0);
+            nameTypeGrid.Children.Add(namePanel);
+
+            StackPanel typePanel = new StackPanel();
+            typePanel.Children.Add(CreateSubLabel("接口类型"));
+            _aiProviderCombo = new ComboBox();
+            _aiProviderCombo.Margin = new Thickness(0, 4, 0, 0);
+            _aiProviderCombo.Height = 34;
+            _aiProviderCombo.FontSize = 12.5;
+            UiThemeHelper.ApplyDarkComboBoxTheme(_aiProviderCombo);
+            _aiProviderCombo.Items.Add(new ComboBoxItem { Content = "免费内置 AI（无需 Key）", Tag = "free" });
+            _aiProviderCombo.Items.Add(new ComboBoxItem { Content = "OpenAI 兼容接口（自定义）", Tag = "custom" });
+            _aiProviderCombo.SelectionChanged += delegate(object s, SelectionChangedEventArgs e)
+            {
+                if (!_isSyncingAiUi && _editingProfile != null)
+                {
+                    ComboBoxItem sel = _aiProviderCombo.SelectedItem as ComboBoxItem;
+                    _editingProfile.Provider = sel != null ? (sel.Tag as string) : "free";
+                    ComboBoxItem curItem = _aiProfileCombo.SelectedItem as ComboBoxItem;
+                    if (curItem != null) curItem.Content = FormatProfileDisplay(_editingProfile);
+                }
+                UpdateAiCustomVisibility();
+            };
+            typePanel.Children.Add(_aiProviderCombo);
+            Grid.SetColumn(typePanel, 2);
+            nameTypeGrid.Children.Add(typePanel);
+
+            aiStack.Children.Add(nameTypeGrid);
+
+            _aiCustomPanel = new StackPanel();
+            _aiCustomPanel.Margin = new Thickness(0, 10, 0, 0);
+
+            WrapPanel presetBar = new WrapPanel();
+            presetBar.Margin = new Thickness(0, 0, 0, 8);
+            presetBar.Children.Add(CreateAiPresetButton("硅基流动(免费)", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"));
+            presetBar.Children.Add(CreateAiPresetButton("智谱GLM-Flash(免费)", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"));
+            presetBar.Children.Add(CreateAiPresetButton("Gemini(免费额度)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite"));
+            presetBar.Children.Add(CreateAiPresetButton("Ollama本地(免Key)", "http://localhost:11434/v1", "qwen2.5:7b"));
+            _aiCustomPanel.Children.Add(presetBar);
+
+            _aiCustomPanel.Children.Add(CreateSubLabel("API Base URL（如 https://api.siliconflow.cn/v1 或 http://localhost:11434/v1）"));
+            _aiUrlBox = CreateDarkTextBox();
+            _aiUrlBox.Margin = new Thickness(0, 4, 0, 8);
+            _aiCustomPanel.Children.Add(_aiUrlBox);
+
+            _aiCustomPanel.Children.Add(CreateSubLabel("API Key（本地 Ollama 可留空）"));
+            _aiKeyBox = CreateDarkTextBox();
+            _aiKeyBox.Margin = new Thickness(0, 4, 0, 8);
+            _aiCustomPanel.Children.Add(_aiKeyBox);
+
+            _aiCustomPanel.Children.Add(CreateSubLabel("模型名称（如 gemini-4-hydrogen、glm-4-flash、deepseek-chat）"));
+            _aiModelBox = CreateDarkTextBox();
+            _aiModelBox.Margin = new Thickness(0, 4, 0, 0);
+            _aiCustomPanel.Children.Add(_aiModelBox);
+
+            aiStack.Children.Add(_aiCustomPanel);
+
+            // Initialize profile list and editor from _workingSettings
+            _workingSettings.EnsureAiProfilesInitialized();
+            _editingProfile = _workingSettings.GetActiveAiProfile();
+            RebuildAiProfileCombo(_editingProfile != null ? _editingProfile.Id : null);
+            LoadProfileToEditor(_editingProfile);
+
+            Grid aiTestGrid = new Grid();
+            aiTestGrid.Margin = new Thickness(0, 8, 0, 0);
+            aiTestGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            aiTestGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _aiStatusText = new TextBlock();
+            _aiStatusText.FontSize = 11.5;
+            _aiStatusText.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+            _aiStatusText.TextWrapping = TextWrapping.Wrap;
+            _aiStatusText.VerticalAlignment = VerticalAlignment.Center;
+            _aiStatusText.Text = "可点击“+ 新建”保存多个配置，在下拉框切换后点击“保存并应用”。";
+            Grid.SetColumn(_aiStatusText, 0);
+            aiTestGrid.Children.Add(_aiStatusText);
+
+            Button testAiBtn = CreateSecondaryButton("测试 AI 连接");
+            testAiBtn.Height = 30;
+            testAiBtn.Margin = new Thickness(8, 0, 0, 0);
+            testAiBtn.Click += async delegate(object s, RoutedEventArgs e)
+            {
+                if (_aiChat == null) return;
+                testAiBtn.IsEnabled = false;
+                _aiStatusText.Text = "正在测试 AI 连接...";
+                _aiStatusText.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
+
+                SaveEditorToProfile(_editingProfile);
+                _workingSettings.SyncActiveAiProfileToLegacy();
+                AppSettings testCfg = _workingSettings.Clone();
+
+                try
+                {
+                    AiAnswerResponse resp = await _aiChat.AskAsync("请只回复：连接成功", testCfg, System.Threading.CancellationToken.None);
+                    if (resp != null && resp.Success)
+                    {
+                        _aiStatusText.Text = string.Format("连接成功（{0} · {1}）", resp.ProviderLabel, resp.ModelUsed);
+                        _aiStatusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                    }
+                    else
+                    {
+                        _aiStatusText.Text = "连接失败：" + ((resp != null && !string.IsNullOrEmpty(resp.ErrorMessage)) ? resp.ErrorMessage : "未知错误");
+                        _aiStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _aiStatusText.Text = "连接异常：" + ex.Message;
+                    _aiStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                }
+                finally
+                {
+                    testAiBtn.IsEnabled = true;
+                }
+            };
+            Grid.SetColumn(testAiBtn, 1);
+            aiTestGrid.Children.Add(testAiBtn);
+            aiStack.Children.Add(aiTestGrid);
+
+            aiCard.Child = aiStack;
+            root.Children.Add(aiCard);
+
+            // Section 4: App Index
+            Border idxCard = CreateSectionCard();
+            Grid idxGrid = new Grid();
+            idxGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            idxGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel idxInfo = new StackPanel();
+            idxInfo.Children.Add(CreateLabel("应用与文件夹索引", "自动扫描桌面、开始菜单应用及常见目录/磁盘浅层文件夹"));
+            _indexStatusText = new TextBlock();
+            int folderCnt = _folderIndexer != null ? _folderIndexer.FolderCount : 0;
+            _indexStatusText.Text = string.Format("当前已索引 {0} 个应用 · {1} 个文件夹", _indexer.AppCount, folderCnt);
+            _indexStatusText.FontSize = 12;
+            _indexStatusText.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+            _indexStatusText.Margin = new Thickness(0, 4, 0, 0);
+            idxInfo.Children.Add(_indexStatusText);
+            Grid.SetColumn(idxInfo, 0);
+            idxGrid.Children.Add(idxInfo);
+
+            Button refreshBtn = CreateSecondaryButton("刷新索引");
+            refreshBtn.VerticalAlignment = VerticalAlignment.Center;
+            refreshBtn.Click += delegate(object s, RoutedEventArgs e)
+            {
+                refreshBtn.IsEnabled = false;
+                _indexStatusText.Text = "正在扫描应用与文件夹...";
+                System.Threading.Tasks.Task.Run(delegate()
+                {
+                    _indexer.RefreshSync();
+                    if (_folderIndexer != null) _folderIndexer.RefreshSync();
+                    Dispatcher.BeginInvoke(new Action(delegate()
+                    {
+                        int fc = _folderIndexer != null ? _folderIndexer.FolderCount : 0;
+                        _indexStatusText.Text = string.Format("当前已索引 {0} 个应用 · {1} 个文件夹（已刷新）", _indexer.AppCount, fc);
+                        refreshBtn.IsEnabled = true;
+                    }));
+                });
+            };
+            Grid.SetColumn(refreshBtn, 1);
+            idxGrid.Children.Add(refreshBtn);
+
+            idxCard.Child = idxGrid;
+            root.Children.Add(idxCard);
+
+            // Bottom Action Bar
+            StackPanel actions = new StackPanel();
+            actions.Orientation = Orientation.Horizontal;
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+            actions.Margin = new Thickness(0, 6, 0, 0);
+
+            Button cancelBtn = CreateSecondaryButton("取消");
+            cancelBtn.Width = 88;
+            cancelBtn.Margin = new Thickness(0, 0, 10, 0);
+            cancelBtn.Click += delegate(object s, RoutedEventArgs e) { Close(); };
+            actions.Children.Add(cancelBtn);
+
+            Button saveBtn = CreatePrimaryButton("保存并应用");
+            saveBtn.Width = 112;
+            saveBtn.Click += OnSaveClicked;
+            actions.Children.Add(saveBtn);
+
+            root.Children.Add(actions);
+
+            ScrollViewer scroller = new ScrollViewer();
+            scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            scroller.Content = root;
+            Content = scroller;
+        }
+
+        private void OnHotkeyBoxPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            e.Handled = true;
+            Key key = (e.Key == Key.System) ? e.SystemKey : e.Key;
+
+            // Ignore bare modifier presses
+            if (key == Key.LeftAlt || key == Key.RightAlt ||
+                key == Key.LeftCtrl || key == Key.RightCtrl ||
+                key == Key.LeftShift || key == Key.RightShift ||
+                key == Key.LWin || key == Key.RWin ||
+                key == Key.None)
+            {
+                return;
+            }
+
+            uint mods = 0;
+            ModifierKeys pressedMods = Keyboard.Modifiers;
+            if ((pressedMods & ModifierKeys.Alt) != 0) mods |= 0x0001;
+            if ((pressedMods & ModifierKeys.Control) != 0) mods |= 0x0002;
+            if ((pressedMods & ModifierKeys.Shift) != 0) mods |= 0x0004;
+            if ((pressedMods & ModifierKeys.Windows) != 0 ||
+                Keyboard.IsKeyDown(Key.LWin) || Keyboard.IsKeyDown(Key.RWin))
+            {
+                mods |= 0x0008;
+            }
+
+            if (mods == 0)
+            {
+                _hotkeyStatusText.Text = "请至少搭配一个修饰键（Alt / Ctrl / Shift / Win）";
+                _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                return;
+            }
+
+            uint vk = (uint)KeyInterop.VirtualKeyFromKey(key);
+            if (vk == 0) return;
+
+            _pendingModifiers = mods;
+            _pendingVk = vk;
+            UpdateHotkeyDisplay();
+        }
+
+        private void UpdateHotkeyDisplay()
+        {
+            _hotkeyBox.Text = SettingsService.FormatHotkey(_pendingModifiers, _pendingVk);
+
+            bool sameAsActive = _hotkeyManager.IsRegistered &&
+                                _hotkeyManager.CurrentModifiers == _pendingModifiers &&
+                                _hotkeyManager.CurrentVk == _pendingVk;
+            if (sameAsActive)
+            {
+                _hotkeyStatusText.Text = "当前快捷键已生效";
+                _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+            }
+            else if (!_hotkeyManager.IsRegistered && !string.IsNullOrEmpty(_hotkeyManager.LastError))
+            {
+                _hotkeyStatusText.Text = _hotkeyManager.LastError;
+                _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+            }
+            else
+            {
+                _hotkeyStatusText.Text = "点击“保存并应用”后生效";
+                _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+            }
+        }
+
+        private static void SelectTagInCombo(ComboBox combo, string value, string defaultTag)
+        {
+            string target = string.IsNullOrEmpty(value) ? defaultTag : value.ToLowerInvariant();
+            for (int i = 0; i < combo.Items.Count; i++)
+            {
+                ComboBoxItem item = combo.Items[i] as ComboBoxItem;
+                if (item != null && string.Equals(item.Tag as string, target, StringComparison.OrdinalIgnoreCase))
+                {
+                    combo.SelectedIndex = i;
+                    return;
+                }
+            }
+            combo.SelectedIndex = 0;
+        }
+
+        private void UpdateCustomApiVisibility()
+        {
+            ComboBoxItem item = _providerCombo.SelectedItem as ComboBoxItem;
+            string tag = item != null ? (item.Tag as string) : "auto";
+            _customApiPanel.Visibility = (tag == "custom") ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void UpdateAiCustomVisibility()
+        {
+            ComboBoxItem item = _aiProviderCombo.SelectedItem as ComboBoxItem;
+            string tag = item != null ? (item.Tag as string) : "free";
+            _aiCustomPanel.Visibility = (tag == "custom") ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private static string FormatProfileDisplay(AiProfile p)
+        {
+            if (p == null) return "";
+            string name = string.IsNullOrWhiteSpace(p.Name) ? "未命名配置" : p.Name.Trim();
+            if (string.Equals(p.Provider, "custom", StringComparison.OrdinalIgnoreCase))
+            {
+                string model = string.IsNullOrWhiteSpace(p.Model) ? "未设模型" : p.Model.Trim();
+                return name + "  [" + model + "]";
+            }
+            return name + "  [免费内置]";
+        }
+
+        private void RebuildAiProfileCombo(string selectProfileId)
+        {
+            _isSyncingAiUi = true;
+            try
+            {
+                _aiProfileCombo.Items.Clear();
+                int targetIdx = 0;
+                for (int i = 0; i < _workingSettings.AiProfiles.Count; i++)
+                {
+                    AiProfile p = _workingSettings.AiProfiles[i];
+                    _aiProfileCombo.Items.Add(new ComboBoxItem
+                    {
+                        Content = FormatProfileDisplay(p),
+                        Tag = p.Id
+                    });
+                    if (!string.IsNullOrEmpty(selectProfileId) &&
+                        string.Equals(p.Id, selectProfileId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetIdx = i;
+                    }
+                }
+                if (_aiProfileCombo.Items.Count > 0)
+                {
+                    _aiProfileCombo.SelectedIndex = targetIdx;
+                }
+                _deleteAiProfileBtn.IsEnabled = (_workingSettings.AiProfiles.Count > 1);
+            }
+            finally
+            {
+                _isSyncingAiUi = false;
+            }
+        }
+
+        private void SaveEditorToProfile(AiProfile profile)
+        {
+            if (profile == null) return;
+            string name = (_aiProfileNameBox.Text ?? "").Trim();
+            if (!string.IsNullOrEmpty(name))
+            {
+                profile.Name = name;
+            }
+            ComboBoxItem sel = _aiProviderCombo.SelectedItem as ComboBoxItem;
+            profile.Provider = sel != null ? (sel.Tag as string) : "free";
+            profile.ApiUrl = (_aiUrlBox.Text ?? "").Trim();
+            profile.ApiKey = (_aiKeyBox.Text ?? "").Trim();
+            profile.Model = (_aiModelBox.Text ?? "").Trim();
+        }
+
+        private void LoadProfileToEditor(AiProfile profile)
+        {
+            if (profile == null) return;
+            _isSyncingAiUi = true;
+            try
+            {
+                _aiProfileNameBox.Text = profile.Name ?? "";
+                SelectTagInCombo(_aiProviderCombo, profile.Provider, "free");
+                _aiUrlBox.Text = profile.ApiUrl ?? "";
+                _aiKeyBox.Text = profile.ApiKey ?? "";
+                _aiModelBox.Text = string.IsNullOrEmpty(profile.Model) ? "deepseek-chat" : profile.Model;
+                UpdateAiCustomVisibility();
+            }
+            finally
+            {
+                _isSyncingAiUi = false;
+            }
+        }
+
+        private void OnAiProfileSelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isSyncingAiUi) return;
+
+            SaveEditorToProfile(_editingProfile);
+
+            ComboBoxItem selItem = _aiProfileCombo.SelectedItem as ComboBoxItem;
+            string targetId = selItem != null ? (selItem.Tag as string) : null;
+            if (string.IsNullOrEmpty(targetId)) return;
+
+            for (int i = 0; i < _workingSettings.AiProfiles.Count; i++)
+            {
+                if (string.Equals(_workingSettings.AiProfiles[i].Id, targetId, StringComparison.OrdinalIgnoreCase))
+                {
+                    _editingProfile = _workingSettings.AiProfiles[i];
+                    _workingSettings.ActiveAiProfileId = _editingProfile.Id;
+                    LoadProfileToEditor(_editingProfile);
+                    break;
+                }
+            }
+
+            // Refresh all combo item labels after editing previous profile
+            _isSyncingAiUi = true;
+            try
+            {
+                for (int i = 0; i < _aiProfileCombo.Items.Count && i < _workingSettings.AiProfiles.Count; i++)
+                {
+                    ComboBoxItem item = _aiProfileCombo.Items[i] as ComboBoxItem;
+                    if (item != null) item.Content = FormatProfileDisplay(_workingSettings.AiProfiles[i]);
+                }
+            }
+            finally
+            {
+                _isSyncingAiUi = false;
+            }
+        }
+
+        private void OnAddAiProfileClicked(object sender, RoutedEventArgs e)
+        {
+            SaveEditorToProfile(_editingProfile);
+
+            AiProfile newProfile = new AiProfile();
+            newProfile.Id = "ai-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            newProfile.Name = "新 AI 配置 " + (_workingSettings.AiProfiles.Count + 1);
+            newProfile.Provider = "custom";
+            newProfile.ApiUrl = "";
+            newProfile.ApiKey = "";
+            newProfile.Model = "deepseek-chat";
+
+            _workingSettings.AiProfiles.Add(newProfile);
+            _workingSettings.ActiveAiProfileId = newProfile.Id;
+            _editingProfile = newProfile;
+
+            RebuildAiProfileCombo(newProfile.Id);
+            LoadProfileToEditor(newProfile);
+            _aiProfileNameBox.Focus();
+            _aiProfileNameBox.SelectAll();
+            _aiStatusText.Text = "已新建配置，可选择预设模板或手动填写后点击保存。";
+            _aiStatusText.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
+        }
+
+        private void OnDeleteAiProfileClicked(object sender, RoutedEventArgs e)
+        {
+            if (_workingSettings.AiProfiles.Count <= 1 || _editingProfile == null) return;
+
+            int removeIdx = _workingSettings.AiProfiles.IndexOf(_editingProfile);
+            if (removeIdx < 0) return;
+
+            _workingSettings.AiProfiles.RemoveAt(removeIdx);
+            int nextIdx = Math.Min(removeIdx, _workingSettings.AiProfiles.Count - 1);
+            _editingProfile = _workingSettings.AiProfiles[nextIdx];
+            _workingSettings.ActiveAiProfileId = _editingProfile.Id;
+
+            RebuildAiProfileCombo(_editingProfile.Id);
+            LoadProfileToEditor(_editingProfile);
+            _aiStatusText.Text = "已删除所选配置（点击“保存并应用”后生效）。";
+            _aiStatusText.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+        }
+
+        private void OnSaveClicked(object sender, RoutedEventArgs e)
+        {
+            string regError;
+            if (!_hotkeyManager.Register(_pendingModifiers, _pendingVk, out regError))
+            {
+                // Restore previous hotkey if registration of new one failed
+                string dummy;
+                if (_workingSettings.HotkeyVk != 0 &&
+                    (_workingSettings.HotkeyModifiers != _pendingModifiers || _workingSettings.HotkeyVk != _pendingVk))
+                {
+                    _hotkeyManager.Register(_workingSettings.HotkeyModifiers, _workingSettings.HotkeyVk, out dummy);
+                }
+
+                _hotkeyStatusText.Text = regError ?? "快捷键注册失败";
+                _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                MessageBox.Show(this, regError ?? "快捷键注册失败，请尝试其他组合键。", "WinToys", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            _workingSettings.HotkeyModifiers = _pendingModifiers;
+            _workingSettings.HotkeyVk = _pendingVk;
+
+            bool wantAutoStart = (_autoStartCheck.IsChecked == true);
+            string exePath = Process.GetCurrentProcess().MainModule.FileName;
+            if (!SettingsService.SetAutoStart(wantAutoStart, exePath))
+            {
+                MessageBox.Show(this, "写入开机启动注册表失败，请检查权限。", "WinToys", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            _workingSettings.AutoStart = SettingsService.IsAutoStartEnabled();
+
+            ComboBoxItem selItem = _providerCombo.SelectedItem as ComboBoxItem;
+            _workingSettings.TranslateProvider = selItem != null ? (selItem.Tag as string) : "auto";
+            _workingSettings.CustomApiUrl = (_customUrlBox.Text ?? "").Trim();
+            _workingSettings.CustomApiKey = (_customKeyBox.Text ?? "").Trim();
+            _workingSettings.CustomModel = (_customModelBox.Text ?? "").Trim();
+
+            SaveEditorToProfile(_editingProfile);
+            _workingSettings.SyncActiveAiProfileToLegacy();
+
+            SettingsService.Save(_workingSettings);
+
+            if (_onSaved != null)
+            {
+                _onSaved(_workingSettings);
+            }
+
+            ToastWindow.ShowMessage("设置已保存（快捷键: " + SettingsService.FormatHotkey(_workingSettings.HotkeyModifiers, _workingSettings.HotkeyVk) + "）");
+            Close();
+        }
+
+        private Button CreateAiPresetButton(string label, string url, string model)
+        {
+            Button btn = new Button();
+            btn.Content = label;
+            btn.Height = 24;
+            btn.Padding = new Thickness(8, 0, 8, 0);
+            btn.Margin = new Thickness(0, 0, 6, 4);
+            btn.FontSize = 11.5;
+            btn.Background = new SolidColorBrush(Color.FromRgb(49, 52, 66));
+            btn.Foreground = new SolidColorBrush(Color.FromRgb(209, 213, 219));
+            btn.BorderBrush = new SolidColorBrush(Color.FromRgb(75, 80, 96));
+            btn.BorderThickness = new Thickness(1);
+            btn.Cursor = Cursors.Hand;
+            btn.Click += delegate(object s, RoutedEventArgs e)
+            {
+                _aiUrlBox.Text = url;
+                _aiModelBox.Text = model;
+                string curName = (_aiProfileNameBox.Text ?? "").Trim();
+                if (string.IsNullOrEmpty(curName) ||
+                    curName.StartsWith("新 AI 配置", StringComparison.Ordinal) ||
+                    curName == "自定义 AI")
+                {
+                    _aiProfileNameBox.Text = label;
+                }
+                if (_editingProfile != null)
+                {
+                    _editingProfile.ApiUrl = url;
+                    _editingProfile.Model = model;
+                    ComboBoxItem curItem = _aiProfileCombo.SelectedItem as ComboBoxItem;
+                    if (curItem != null) curItem.Content = FormatProfileDisplay(_editingProfile);
+                }
+                _aiStatusText.Text = "已填入「" + label + "」模板，补充 API Key（Ollama 无需）后点击测试或保存";
+                _aiStatusText.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
+            };
+            return btn;
+        }
+
+        private static Border CreateSectionCard()
+        {
+            Border b = new Border();
+            b.Background = new SolidColorBrush(Color.FromRgb(38, 39, 48));
+            b.BorderBrush = new SolidColorBrush(Color.FromRgb(56, 58, 70));
+            b.BorderThickness = new Thickness(1);
+            b.CornerRadius = new CornerRadius(8);
+            b.Padding = new Thickness(14, 12, 14, 12);
+            b.Margin = new Thickness(0, 0, 0, 12);
+            return b;
+        }
+
+        private static StackPanel CreateLabel(string title, string desc)
+        {
+            StackPanel sp = new StackPanel();
+            TextBlock t = new TextBlock();
+            t.Text = title;
+            t.FontSize = 14;
+            t.FontWeight = FontWeights.SemiBold;
+            t.Foreground = Brushes.White;
+            sp.Children.Add(t);
+
+            TextBlock d = new TextBlock();
+            d.Text = desc;
+            d.FontSize = 11.5;
+            d.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+            d.Margin = new Thickness(0, 2, 0, 0);
+            sp.Children.Add(d);
+            return sp;
+        }
+
+        private static TextBlock CreateSubLabel(string text)
+        {
+            TextBlock t = new TextBlock();
+            t.Text = text;
+            t.FontSize = 12;
+            t.Foreground = new SolidColorBrush(Color.FromRgb(209, 213, 219));
+            return t;
+        }
+
+        private static TextBox CreateDarkTextBox()
+        {
+            TextBox tb = new TextBox();
+            tb.Background = new SolidColorBrush(Color.FromRgb(24, 24, 30));
+            tb.Foreground = Brushes.White;
+            tb.CaretBrush = Brushes.White;
+            tb.BorderBrush = new SolidColorBrush(Color.FromRgb(64, 68, 82));
+            tb.BorderThickness = new Thickness(1);
+            tb.Padding = new Thickness(10, 6, 10, 6);
+            tb.VerticalContentAlignment = VerticalAlignment.Center;
+            tb.Height = 34;
+            return tb;
+        }
+
+        private static Button CreatePrimaryButton(string text)
+        {
+            Button btn = new Button();
+            btn.Content = text;
+            btn.Height = 34;
+            btn.Background = new SolidColorBrush(Color.FromRgb(0, 120, 212));
+            btn.Foreground = Brushes.White;
+            btn.BorderThickness = new Thickness(0);
+            btn.FontWeight = FontWeights.SemiBold;
+            btn.Cursor = Cursors.Hand;
+            return btn;
+        }
+
+        private static Button CreateSecondaryButton(string text)
+        {
+            Button btn = new Button();
+            btn.Content = text;
+            btn.Height = 34;
+            btn.Padding = new Thickness(14, 0, 14, 0);
+            btn.Background = new SolidColorBrush(Color.FromRgb(55, 58, 70));
+            btn.Foreground = Brushes.White;
+            btn.BorderBrush = new SolidColorBrush(Color.FromRgb(75, 80, 96));
+            btn.BorderThickness = new Thickness(1);
+            btn.Cursor = Cursors.Hand;
+            return btn;
+        }
+    }
+}

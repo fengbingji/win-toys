@@ -1,0 +1,439 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows;
+using WinToys.Models;
+using WinToys.Services;
+using WinToys.UI;
+using Forms = System.Windows.Forms;
+
+namespace WinToys
+{
+    public sealed class AppController : IDisposable
+    {
+        private AppSettings _settings;
+        private PinyinService _pinyin;
+        private AppIndexerService _indexer;
+        private FolderIndexerService _folderIndexer;
+        private PowerActionService _powerActions;
+        private TranslatorService _translator;
+        private AiChatService _aiChat;
+        private AiFavoritesService _aiFavorites;
+        private HotkeyManager _hotkeyManager;
+        private LauncherWindow _launcher;
+        private SettingsWindow _settingsWindow;
+
+        private Forms.NotifyIcon _trayIcon;
+        private Forms.ToolStripMenuItem _openMenuItem;
+        private Forms.ToolStripMenuItem _autoStartMenuItem;
+        private EventWaitHandle _wakeEvent;
+        private Thread _wakeListenerThread;
+        private volatile bool _exiting;
+
+        public void Start(bool showImmediately)
+        {
+            _settings = SettingsService.Load();
+            _pinyin = new PinyinService();
+            _indexer = new AppIndexerService(_pinyin);
+            _folderIndexer = new FolderIndexerService(_pinyin);
+            _powerActions = new PowerActionService(_pinyin);
+            _translator = new TranslatorService();
+            _aiChat = new AiChatService();
+            _aiFavorites = new AiFavoritesService(_pinyin);
+            _hotkeyManager = new HotkeyManager();
+
+            _launcher = new LauncherWindow(
+                _indexer,
+                _folderIndexer,
+                _powerActions,
+                _translator,
+                _aiChat,
+                _aiFavorites,
+                delegate() { return _settings; },
+                OpenSettings);
+
+            _hotkeyManager.HotkeyPressed += delegate()
+            {
+                if (_launcher != null)
+                {
+                    _launcher.Dispatcher.BeginInvoke(new Action(delegate()
+                    {
+                        _launcher.ToggleVisibility();
+                    }));
+                }
+            };
+
+            string hkErr;
+            bool hkOk = _hotkeyManager.Register(_settings.HotkeyModifiers, _settings.HotkeyVk, out hkErr);
+
+            SetupTrayIcon();
+            StartWakeListener();
+
+            // Scan Desktop, Start Menu, and common folders asynchronously on startup
+            _indexer.RefreshAsync();
+            _folderIndexer.RefreshAsync();
+
+            if (!hkOk)
+            {
+                _trayIcon.ShowBalloonTip(
+                    4000,
+                    "WinToys 快捷键冲突",
+                    hkErr ?? "无法注册全局快捷键，请右键托盘图标进入设置更换快捷键。",
+                    Forms.ToolTipIcon.Warning);
+            }
+            else if (showImmediately)
+            {
+                _launcher.ShowLauncher();
+            }
+            else
+            {
+                string hkText = SettingsService.FormatHotkey(_settings.HotkeyModifiers, _settings.HotkeyVk);
+                ToastWindow.ShowMessage("WinToys 已启动，按 " + hkText + " 调出输入框");
+            }
+        }
+
+        private void SetupTrayIcon()
+        {
+            _trayIcon = new Forms.NotifyIcon();
+            _trayIcon.Icon = LoadAppIcon();
+            UpdateTrayTooltip();
+
+            Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
+
+            _openMenuItem = new Forms.ToolStripMenuItem();
+            UpdateOpenMenuText();
+            _openMenuItem.Click += delegate(object s, EventArgs e)
+            {
+                _launcher.Dispatcher.BeginInvoke(new Action(delegate()
+                {
+                    _launcher.ShowLauncher();
+                }));
+            };
+            menu.Items.Add(_openMenuItem);
+
+            Forms.ToolStripMenuItem favMenuItem = new Forms.ToolStripMenuItem("AI 收藏夹 (??)");
+            favMenuItem.Click += delegate(object s, EventArgs e)
+            {
+                _launcher.Dispatcher.BeginInvoke(new Action(delegate()
+                {
+                    _launcher.ShowFavorites();
+                }));
+            };
+            menu.Items.Add(favMenuItem);
+
+            Forms.ToolStripMenuItem settingsItem = new Forms.ToolStripMenuItem("设置...");
+            settingsItem.Click += delegate(object s, EventArgs e)
+            {
+                _launcher.Dispatcher.BeginInvoke(new Action(OpenSettings));
+            };
+            menu.Items.Add(settingsItem);
+
+            Forms.ToolStripMenuItem refreshItem = new Forms.ToolStripMenuItem("刷新应用与文件夹索引");
+            refreshItem.Click += delegate(object s, EventArgs e)
+            {
+                ToastWindow.ShowMessage("正在后台刷新应用与文件夹索引...");
+                _indexer.RefreshAsync();
+                _folderIndexer.RefreshAsync();
+            };
+            menu.Items.Add(refreshItem);
+
+            _autoStartMenuItem = new Forms.ToolStripMenuItem("开机自动运行");
+            _autoStartMenuItem.Checked = _settings.AutoStart;
+            _autoStartMenuItem.Click += delegate(object s, EventArgs e)
+            {
+                bool next = !_autoStartMenuItem.Checked;
+                string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                if (SettingsService.SetAutoStart(next, exePath))
+                {
+                    _settings.AutoStart = next;
+                    _autoStartMenuItem.Checked = next;
+                    SettingsService.Save(_settings);
+                    ToastWindow.ShowMessage(next ? "已开启开机自动运行" : "已关闭开机自动运行");
+                }
+                else
+                {
+                    ToastWindow.ShowMessage("修改开机启动设置失败");
+                }
+            };
+            menu.Items.Add(_autoStartMenuItem);
+
+            Forms.ToolStripMenuItem powerMenu = new Forms.ToolStripMenuItem("系统电源");
+            Forms.ToolStripMenuItem sleepItem = new Forms.ToolStripMenuItem("睡眠");
+            sleepItem.Click += delegate(object s, EventArgs e)
+            {
+                PowerActionService.ExecuteAsync(PowerActionKind.Sleep, delegate(string err)
+                {
+                    ToastWindow.ShowMessage(err);
+                });
+            };
+            Forms.ToolStripMenuItem hibernateItem = new Forms.ToolStripMenuItem("休眠");
+            hibernateItem.Click += delegate(object s, EventArgs e)
+            {
+                PowerActionService.ExecuteAsync(PowerActionKind.Hibernate, delegate(string err)
+                {
+                    ToastWindow.ShowMessage(err);
+                });
+            };
+            powerMenu.DropDownItems.Add(sleepItem);
+            powerMenu.DropDownItems.Add(hibernateItem);
+            menu.Items.Add(powerMenu);
+
+            menu.Items.Add(new Forms.ToolStripSeparator());
+
+            Forms.ToolStripMenuItem exitItem = new Forms.ToolStripMenuItem("退出");
+            exitItem.Click += delegate(object s, EventArgs e)
+            {
+                ExitApplication();
+            };
+            menu.Items.Add(exitItem);
+
+            _trayIcon.ContextMenuStrip = menu;
+            _trayIcon.MouseClick += delegate(object s, Forms.MouseEventArgs e)
+            {
+                if (e.Button == Forms.MouseButtons.Left)
+                {
+                    _launcher.Dispatcher.BeginInvoke(new Action(delegate()
+                    {
+                        _launcher.ToggleVisibility();
+                    }));
+                }
+            };
+            _trayIcon.Visible = true;
+        }
+
+        private void OpenSettings()
+        {
+            if (_settingsWindow != null && _settingsWindow.IsVisible)
+            {
+                _settingsWindow.Activate();
+                return;
+            }
+
+            _settingsWindow = new SettingsWindow(
+                _settings,
+                _hotkeyManager,
+                _indexer,
+                _folderIndexer,
+                _aiChat,
+                delegate(AppSettings updated)
+                {
+                    _settings = updated.Clone();
+                    UpdateTrayTooltip();
+                    UpdateOpenMenuText();
+                    if (_autoStartMenuItem != null)
+                    {
+                        _autoStartMenuItem.Checked = _settings.AutoStart;
+                    }
+                });
+            _settingsWindow.Closed += delegate(object s, EventArgs e)
+            {
+                _settingsWindow = null;
+            };
+            _settingsWindow.Show();
+            _settingsWindow.Activate();
+        }
+
+        private void UpdateTrayTooltip()
+        {
+            if (_trayIcon == null) return;
+            string hk = SettingsService.FormatHotkey(_settings.HotkeyModifiers, _settings.HotkeyVk);
+            string tip = "WinToys (" + hk + ")";
+            _trayIcon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+        }
+
+        private void UpdateOpenMenuText()
+        {
+            if (_openMenuItem == null) return;
+            string hk = SettingsService.FormatHotkey(_settings.HotkeyModifiers, _settings.HotkeyVk);
+            _openMenuItem.Text = "打开输入框 (" + hk + ")";
+        }
+
+        private void StartWakeListener()
+        {
+            try
+            {
+                _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.WakeEventName);
+                _wakeListenerThread = new Thread(delegate()
+                {
+                    while (!_exiting)
+                    {
+                        try
+                        {
+                            if (_wakeEvent.WaitOne(500) && !_exiting)
+                            {
+                                _launcher.Dispatcher.BeginInvoke(new Action(delegate()
+                                {
+                                    _launcher.ShowLauncher();
+                                }));
+                            }
+                        }
+                        catch
+                        {
+                            if (_exiting) break;
+                        }
+                    }
+                });
+                _wakeListenerThread.IsBackground = true;
+                _wakeListenerThread.Start();
+            }
+            catch
+            {
+            }
+        }
+
+        private static Icon LoadAppIcon()
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                string[] names = asm.GetManifestResourceNames();
+                for (int i = 0; i < names.Length; i++)
+                {
+                    if (names[i].EndsWith("WinToys.ico", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using (Stream stream = asm.GetManifestResourceStream(names[i]))
+                        {
+                            if (stream != null) return new Icon(stream);
+                        }
+                    }
+                }
+
+                string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                Icon associated = Icon.ExtractAssociatedIcon(exePath);
+                if (associated != null) return associated;
+            }
+            catch
+            {
+            }
+            return SystemIcons.Application;
+        }
+
+        private void ExitApplication()
+        {
+            _exiting = true;
+            Dispose();
+            if (Application.Current != null)
+            {
+                Application.Current.Shutdown();
+            }
+        }
+
+        public void Dispose()
+        {
+            _exiting = true;
+            if (_wakeEvent != null)
+            {
+                try { _wakeEvent.Set(); } catch { }
+                _wakeEvent.Dispose();
+                _wakeEvent = null;
+            }
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+            if (_hotkeyManager != null)
+            {
+                _hotkeyManager.Dispose();
+                _hotkeyManager = null;
+            }
+            if (_indexer != null)
+            {
+                _indexer.Dispose();
+                _indexer = null;
+            }
+            if (_translator != null)
+            {
+                _translator.Dispose();
+                _translator = null;
+            }
+            if (_aiChat != null)
+            {
+                _aiChat.Dispose();
+                _aiChat = null;
+            }
+        }
+    }
+
+    public static class Program
+    {
+        public const string MutexName = "WinToys_SingleInstance_Mutex";
+        public const string WakeEventName = "WinToys_ShowLauncher_Event";
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [STAThread]
+        public static void Main(string[] args)
+        {
+            EnableDpiAwareness();
+
+            bool createdNew;
+            using (Mutex mutex = new Mutex(true, MutexName, out createdNew))
+            {
+                if (!createdNew)
+                {
+                    try
+                    {
+                        using (EventWaitHandle ev = EventWaitHandle.OpenExisting(WakeEventName))
+                        {
+                            ev.Set();
+                        }
+                    }
+                    catch
+                    {
+                    }
+                    return;
+                }
+
+                bool showImmediately = false;
+                if (args != null)
+                {
+                    for (int i = 0; i < args.Length; i++)
+                    {
+                        if (string.Equals(args[i], "--show", StringComparison.OrdinalIgnoreCase))
+                        {
+                            showImmediately = true;
+                        }
+                    }
+                }
+
+                Forms.Application.EnableVisualStyles();
+                Forms.Application.SetCompatibleTextRenderingDefault(false);
+
+                Application wpfApp = new Application();
+                wpfApp.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+                AppController controller = new AppController();
+                wpfApp.Exit += delegate(object s, ExitEventArgs e)
+                {
+                    controller.Dispose();
+                };
+
+                controller.Start(showImmediately);
+                wpfApp.Run();
+            }
+        }
+
+        private static void EnableDpiAwareness()
+        {
+            try
+            {
+                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+                SetProcessDpiAwarenessContext(new IntPtr(-4));
+            }
+            catch
+            {
+                try { SetProcessDPIAware(); } catch { }
+            }
+        }
+    }
+}

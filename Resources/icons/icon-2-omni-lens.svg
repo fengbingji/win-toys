@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="52%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="boltGrad2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Vibrant Gradient Squircle -->
+  <rect x="14" y="14" width="228" height="228" rx="52" fill="url(#bgGrad2)"/>
+  <rect x="16" y="16" width="224" height="224" rx="50" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3"/>
+
+  <!-- Search Lens Ring -->
+  <circle cx="114" cy="112" r="54" fill="#0F172A" fill-opacity="0.22" stroke="#FFFFFF" stroke-width="18"/>
+
+  <!-- Magnifier Handle -->
+  <line x1="154" y1="152" x2="198" y2="196" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round"/>
+
+  <!-- Speed Lightning Bolt Inside Lens (Instant Launch / Calc / Power) -->
+  <path d="M 122 76 L 94 116 L 114 116 L 106 148 L 136 106 L 116 106 Z" fill="url(#boltGrad2)"/>
+
+  <!-- Small Corner AI Spark -->
+  <path d="M 192 52 C 193 61 197 65 206 66 C 197 67 193 71 192 80 C 191 71 187 67 178 66 C 187 65 191 61 192 52 Z" fill="#FFFFFF" fill-opacity="0.92"/>
+</svg>

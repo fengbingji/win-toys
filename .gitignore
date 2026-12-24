@@ -1,0 +1,11 @@
+build/
+obj/
+bin/
+*.exe
+*.pdb
+*.user
+*.suo
+.vs/
+server/node_modules/
+server/.env
+dist/
