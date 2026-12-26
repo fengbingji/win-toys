@@ -47,6 +47,9 @@ namespace WinToys.Tests
             TestAiFavorites();
             TestCloudSyncEndToEnd();
             TestHotkeyAndSettings();
+            TestClipboardHistory();
+            TestRandomGenerator();
+            TestSnippets();
             TestUiConstruction();
 
             Console.WriteLine(string.Format("=== Summary: {0} passed, {1} failed ===", _passed, _failed));
@@ -558,13 +561,227 @@ namespace WinToys.Tests
             Assert(SettingsService.FormatHotkey(0x0001, 0x20) == "Alt + Space", "FormatHotkey Alt+Space", "");
             Assert(SettingsService.FormatHotkey(0x0002 | 0x0004, 0x4B) == "Ctrl + Shift + K", "FormatHotkey Ctrl+Shift+K", "");
 
+            AppSettings def = new AppSettings();
+            Assert(def.ClipboardHubEnabled && def.ClipboardCloseOnDeactivate && def.ClipboardHotkeyModifiers == 0x0008 && def.ClipboardHotkeyVk == 0x56,
+                "AppSettings clipboard defaults (enabled, close on deactivate, Win+V)", "");
+            def.ClipboardHubEnabled = false;
+            def.ClipboardCloseOnDeactivate = false;
+            AppSettings cloned = def.Clone();
+            Assert(!cloned.ClipboardHubEnabled && !cloned.ClipboardCloseOnDeactivate,
+                "AppSettings.Clone preserves ClipboardHubEnabled & ClipboardCloseOnDeactivate", "");
+
             using (HotkeyManager hm = new HotkeyManager())
             {
                 string err;
                 bool ok = hm.Register(0x0001, 0x20, out err);
                 Console.WriteLine("[INFO] Alt+Space RegisterHotKey check: " + (ok ? "Available & Registered OK" : ("Blocked: " + err)));
                 hm.Unregister();
-                Assert(true, "HotkeyManager lifecycle check", "");
+
+                string clipErr;
+                bool clipOk = hm.RegisterClipboardHotkey(0x0008, 0x56, out clipErr);
+                hm.UnregisterClipboardHotkey();
+                Assert(!hm.IsSlotRegistered(HotkeyManager.ClipboardSlotId, 0x0008, 0x56),
+                    "HotkeyManager Win+V toggle register/unregister lifecycle (clipOk=" + clipOk + ")", "");
+            }
+        }
+
+        private static void TestClipboardHistory()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "wintoy_clip_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string jsonPath = Path.Combine(tempDir, "history.json");
+            string imgDir = Path.Combine(tempDir, "images");
+
+            try
+            {
+                PinyinService py = new PinyinService();
+                using (ClipboardHistoryService svc = new ClipboardHistoryService(py, jsonPath, imgDir))
+                {
+                    ClipboardRecord r1 = svc.AddOrPromoteText("hello world");
+                    ClipboardRecord r2 = svc.AddOrPromoteText("https://example.com/docs?q=1");
+                    ClipboardRecord r3 = svc.AddOrPromoteText("测试文本记录");
+                    ClipboardRecord r4 = svc.AddOrPromoteText("第四条文本");
+                    ClipboardRecord r5 = svc.AddOrPromoteText("第五条文本");
+
+                    Assert(svc.Count == 5, "Clipboard add 5 unique records", "");
+                    Assert(r2 != null && r2.IsUrl, "Clipboard URL detection true", "");
+                    Assert(r1 != null && !r1.IsUrl, "Clipboard URL detection false", "");
+
+                    // Deduplication promotes existing item instead of duplicating
+                    svc.AddOrPromoteText("hello world");
+                    Assert(svc.Count == 5, "Clipboard text deduplication", "");
+
+                    // Pin 4 items -> all pinned stay at top without collapse
+                    svc.TogglePin(r1.Id);
+                    svc.TogglePin(r2.Id);
+                    svc.TogglePin(r3.Id);
+                    svc.TogglePin(r4.Id);
+
+                    List<ClipboardRecord> display = svc.GetDisplayItems("");
+                    Assert(display.Count == 5 && display[0].IsPinned && display[3].IsPinned && !display[4].IsPinned,
+                        "Clipboard pinned items stay on top without collapse",
+                        string.Format("count={0}", display.Count));
+
+                    // Image capture + all-zero alpha DIB normalization + persistence
+                    System.Windows.Media.Imaging.WriteableBitmap wb =
+                        new System.Windows.Media.Imaging.WriteableBitmap(24, 16, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null);
+                    int stride = 24 * 4;
+                    byte[] zeroAlphaPixels = new byte[stride * 16];
+                    for (int p = 0; p < zeroAlphaPixels.Length; p += 4)
+                    {
+                        zeroAlphaPixels[p] = 50;     // B
+                        zeroAlphaPixels[p + 1] = 120; // G
+                        zeroAlphaPixels[p + 2] = 220; // R
+                        zeroAlphaPixels[p + 3] = 0;   // Simulated Windows CF_DIB A=0 bug
+                    }
+                    wb.WritePixels(new System.Windows.Int32Rect(0, 0, 24, 16), zeroAlphaPixels, stride, 0);
+                    wb.Freeze();
+                    ClipboardRecord imgRec = svc.AddOrPromoteImage(wb);
+                    Assert(imgRec != null && imgRec.Kind == ClipboardItemKind.Image && imgRec.ImageWidth == 24 && imgRec.ImageHeight == 16,
+                        "Clipboard image capture & metadata", "");
+                    Assert(imgRec != null && imgRec.Thumbnail != null, "Clipboard image thumbnail loaded", "");
+                    Assert(File.Exists(svc.GetImageFullPath(imgRec.ImageFileName)), "Clipboard PNG file saved", "");
+
+                    // Verify normalized PNG has opaque Bgr32 or non-zero alpha on reload
+                    System.Windows.Media.Imaging.BitmapSource norm = ClipboardHistoryService.NormalizeOpaqueAlphaIfAllZero(wb);
+                    Assert(norm != null && norm.Format == System.Windows.Media.PixelFormats.Bgr32,
+                        "Clipboard zero-alpha DIB normalized to opaque Bgr32",
+                        norm == null ? "null" : norm.Format.ToString());
+
+                    // Delete image removes PNG
+                    string savedImgPath = svc.GetImageFullPath(imgRec.ImageFileName);
+                    svc.RemoveById(imgRec.Id);
+                    Assert(!File.Exists(savedImgPath), "Clipboard image deletion cleans PNG file", "");
+
+                    // Clear unpinned preserves all 4 pinned items
+                    svc.ClearUnpinned();
+                    Assert(svc.Count == 4, "Clipboard clear unpinned preserves pinned items", "");
+
+                    // Pinyin search filter
+                    List<ClipboardRecord> pyFiltered = svc.GetDisplayItems("cs");
+                    Assert(pyFiltered.Count >= 1, "Clipboard Pinyin filter matches '测试'", "");
+
+                    // Fast Win32 Unicode text write
+                    string prevClip = null;
+                    try { if (System.Windows.Clipboard.ContainsText()) prevClip = System.Windows.Clipboard.GetText(); } catch { }
+                    bool wrote = svc.WriteTextToClipboard("WinToys_FastPaste_测试", true);
+                    string readBack = "";
+                    try { readBack = System.Windows.Clipboard.GetText(); } catch { }
+                    Assert(wrote && readBack == "WinToys_FastPaste_测试", "Clipboard fast Win32 Unicode write & readback", readBack);
+                    if (prevClip != null) svc.WriteTextToClipboard(prevClip, true);
+                }
+
+                // Reload persistence check
+                using (ClipboardHistoryService svcReload = new ClipboardHistoryService(new PinyinService(), jsonPath, imgDir))
+                {
+                    Assert(svcReload.Count == 4, "Clipboard reload restores 4 persisted records", "");
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        private static void TestRandomGenerator()
+        {
+            RandomOptions opts = new RandomOptions
+            {
+                Kind = RandomKind.CustomString,
+                Length = 32,
+                IncludeDigits = true,
+                IncludeLowercase = true,
+                IncludeUppercase = true,
+                IncludeSymbols = false,
+                ExcludeAmbiguous = true,
+                CustomExcludedChars = "XYZ9"
+            };
+            List<RandomGeneratedItem> batch = RandomGeneratorService.GenerateBatch(opts, 5);
+            Assert(batch.Count == 5 && batch[0].Value.Length == 32, "Random CustomString length 32", "");
+
+            bool hasForbidden = false;
+            string forbidden = RandomGeneratorService.AmbiguousChars + "XYZ9";
+            for (int i = 0; i < batch.Count; i++)
+            {
+                for (int c = 0; c < forbidden.Length; c++)
+                {
+                    if (batch[i].Value.IndexOf(forbidden[c]) >= 0)
+                    {
+                        hasForbidden = true;
+                        break;
+                    }
+                }
+            }
+            Assert(!hasForbidden, "Random excludes ambiguous (oO01lIi) & custom chars", "");
+
+            List<RandomGeneratedItem> md5 = RandomGeneratorService.GenerateBatch(new RandomOptions { Kind = RandomKind.Md5 }, 2);
+            Assert(md5.Count == 2 && md5[0].Value.Length == 32, "Random MD5 32 hex chars", "");
+
+            List<RandomGeneratedItem> sha256 = RandomGeneratorService.GenerateBatch(new RandomOptions { Kind = RandomKind.Sha256 }, 2);
+            Assert(sha256.Count == 2 && sha256[0].Value.Length == 64, "Random SHA256 64 hex chars", "");
+
+            List<RandomGeneratedItem> uuid = RandomGeneratorService.GenerateBatch(new RandomOptions { Kind = RandomKind.Uuid }, 2);
+            Guid parsed;
+            Assert(uuid.Count == 2 && Guid.TryParse(uuid[0].Value, out parsed), "Random UUID parses as Guid", "");
+
+            List<RandomGeneratedItem> uniq = RandomGeneratorService.GenerateBatch(new RandomOptions { Kind = RandomKind.Uniqid }, 2);
+            Assert(uniq.Count == 2 && uniq[0].Value.Length == 13 && uniq[1].Value.Length == 23, "Random Uniqid 13 & 23 chars", "");
+
+            List<RandomGeneratedItem> mixed = RandomGeneratorService.GenerateBatch(new RandomOptions { Kind = RandomKind.MixedAll, Length = 12 }, 6);
+            Assert(mixed.Count >= 5, "Random MixedAll produces multiple formats", "");
+        }
+
+        private static void TestSnippets()
+        {
+            string tempFile = Path.Combine(Path.GetTempPath(), "wintoy_snip_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                PinyinService py = new PinyinService();
+                SnippetService svc = new SnippetService(py, tempFile);
+
+                SnippetItem s1 = svc.Add("打招呼", "您好，请问有什么可以帮您？", "售前客服开场白");
+                SnippetItem s2 = svc.AddFromClipboardText("您的订单已发货，请注意查收。\n感谢支持！");
+                SnippetItem s3 = svc.Add("邮箱签名", "Best regards,\nWinToys Team");
+                Assert(svc.Count == 3, "Snippet add 3 items", "");
+                Assert(s1 != null && s1.Note == "售前客服开场白", "Snippet saves Note field", "");
+                Assert(s2 != null && s2.Title.Contains("您的订单已发货"), "Snippet auto-title from clipboard text", "");
+
+                svc.Update(s3.Id, "邮箱签名", "Best regards,\nWinToys Team", "外贸英文落款");
+                List<SnippetItem> noteMatches = svc.GetAll("外贸");
+                Assert(noteMatches.Count == 1 && noteMatches[0].Id == s3.Id, "Snippet search matches Note text", "");
+
+                List<SnippetItem> notePyMatches = svc.GetAll("wm");
+                Assert(notePyMatches.Count == 1 && notePyMatches[0].Id == s3.Id, "Snippet Pinyin search 'wm' matches Note '外贸英文落款'", "");
+
+                SnippetService svcReload = new SnippetService(py, tempFile);
+                List<SnippetItem> reloaded = svcReload.GetAll("售前");
+                Assert(reloaded.Count == 1 && reloaded[0].Note == "售前客服开场白", "Snippet Note persists across reload", "");
+
+                // Most recently added is index 0 -> s3, s2, s1
+                List<SnippetItem> all = svc.GetAll("");
+                Assert(all[0].Id == s3.Id && all[1].Id == s2.Id && all[2].Id == s1.Id, "Snippet order initial newest-first", "");
+
+                svc.MoveToTop(s1.Id);
+                all = svc.GetAll("");
+                Assert(all[0].Id == s1.Id, "Snippet MoveToTop places s1 first", "");
+
+                svc.MoveDown(s1.Id);
+                all = svc.GetAll("");
+                Assert(all[1].Id == s1.Id, "Snippet MoveDown moves s1 to index 1", "");
+
+                svc.MoveUp(s1.Id);
+                all = svc.GetAll("");
+                Assert(all[0].Id == s1.Id, "Snippet MoveUp moves s1 back to top", "");
+
+                List<SnippetItem> pyMatches = svc.GetAll("dzh");
+                Assert(pyMatches.Count == 1 && pyMatches[0].Id == s1.Id, "Snippet Pinyin search 'dzh' -> '打招呼'", "");
+
+                svc.Delete(s2.Id);
+                Assert(svc.Count == 2, "Snippet delete removes item", "");
+            }
+            finally
+            {
+                try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
             }
         }
 
@@ -579,8 +796,11 @@ namespace WinToys.Tests
                 FolderIndexerService fi = new FolderIndexerService(py);
                 PowerActionService pas = new PowerActionService(py);
                 AiFavoritesService favs = new AiFavoritesService(py, Path.Combine(Path.GetTempPath(), "wintoy_ui_fav_" + Guid.NewGuid().ToString("N") + ".json"));
+                string clipTmp = Path.Combine(Path.GetTempPath(), "wintoy_ui_clip_" + Guid.NewGuid().ToString("N"));
+                using (ClipboardHistoryService clipSvc = new ClipboardHistoryService(py, Path.Combine(clipTmp, "h.json"), Path.Combine(clipTmp, "img")))
                 using (CloudSyncService sync = new CloudSyncService())
                 {
+                    SnippetService snipSvc = new SnippetService(py, Path.Combine(clipTmp, "s.json"));
                     AppSettings settings = new AppSettings();
                     LauncherWindow lw = new LauncherWindow(indexer, fi, pas, ts, ai, favs, delegate() { return settings; }, null);
                     Assert(lw != null, "LauncherWindow XAML/UI construction", "");
@@ -588,10 +808,14 @@ namespace WinToys.Tests
                     Assert(sw != null, "SettingsWindow UI construction", "");
                     WeChatLoginWindow wl = new WeChatLoginWindow(sync, "http://127.0.0.1:3000");
                     Assert(wl != null, "WeChatLoginWindow UI construction", "");
+                    ClipboardHubWindow chw = new ClipboardHubWindow(settings, clipSvc, snipSvc, null);
+                    Assert(chw != null, "ClipboardHubWindow 3-Tab UI construction", "");
                     lw.Close();
                     sw.Close();
                     wl.Close();
+                    chw.Close();
                 }
+                try { if (Directory.Exists(clipTmp)) Directory.Delete(clipTmp, true); } catch { }
             }
         }
     }

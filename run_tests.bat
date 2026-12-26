@@ -19,6 +19,7 @@ if not exist "%~dp0build" mkdir "%~dp0build"
   "%~dp0src\Models\Settings.cs" ^
   "%~dp0src\Models\SearchResultItem.cs" ^
   "%~dp0src\Services\HotkeyManager.cs" ^
+  "%~dp0src\Services\InputAutomationService.cs" ^
   "%~dp0src\Services\CalculatorService.cs" ^
   "%~dp0src\Services\PinyinService.cs" ^
   "%~dp0src\Services\AppIndexerService.cs" ^
@@ -28,11 +29,15 @@ if not exist "%~dp0build" mkdir "%~dp0build"
   "%~dp0src\Services\AiChatService.cs" ^
   "%~dp0src\Services\AiFavoritesService.cs" ^
   "%~dp0src\Services\CloudSyncService.cs" ^
+  "%~dp0src\Services\ClipboardHistoryService.cs" ^
+  "%~dp0src\Services\RandomGeneratorService.cs" ^
+  "%~dp0src\Services\SnippetService.cs" ^
   "%~dp0src\Services\MarkdownRenderer.cs" ^
   "%~dp0src\UI\UiThemeHelper.cs" ^
   "%~dp0src\UI\ToastWindow.cs" ^
   "%~dp0src\UI\WeChatLoginWindow.cs" ^
   "%~dp0src\UI\SettingsWindow.cs" ^
+  "%~dp0src\UI\ClipboardHubWindow.cs" ^
   "%~dp0src\UI\LauncherWindow.cs" ^
   "%~dp0tests\SelfTests.cs"
 

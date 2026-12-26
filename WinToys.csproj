@@ -31,6 +31,7 @@
     <Compile Include="src\Models\Settings.cs" />
     <Compile Include="src\Models\SearchResultItem.cs" />
     <Compile Include="src\Services\HotkeyManager.cs" />
+    <Compile Include="src\Services\InputAutomationService.cs" />
     <Compile Include="src\Services\CalculatorService.cs" />
     <Compile Include="src\Services\PinyinService.cs" />
     <Compile Include="src\Services\AppIndexerService.cs" />
@@ -40,11 +41,15 @@
     <Compile Include="src\Services\AiChatService.cs" />
     <Compile Include="src\Services\AiFavoritesService.cs" />
     <Compile Include="src\Services\CloudSyncService.cs" />
+    <Compile Include="src\Services\ClipboardHistoryService.cs" />
+    <Compile Include="src\Services\RandomGeneratorService.cs" />
+    <Compile Include="src\Services\SnippetService.cs" />
     <Compile Include="src\Services\MarkdownRenderer.cs" />
     <Compile Include="src\UI\UiThemeHelper.cs" />
     <Compile Include="src\UI\ToastWindow.cs" />
     <Compile Include="src\UI\WeChatLoginWindow.cs" />
     <Compile Include="src\UI\SettingsWindow.cs" />
+    <Compile Include="src\UI\ClipboardHubWindow.cs" />
     <Compile Include="src\UI\LauncherWindow.cs" />
     <Compile Include="src\App.cs" />
   </ItemGroup>

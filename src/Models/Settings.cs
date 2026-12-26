@@ -72,10 +72,38 @@ namespace WinToys.Models
         public string LastSyncTimeText { get; set; }
         public long SettingsUpdatedAtMs { get; set; }
 
+        // Clipboard Hub & Randomizer Settings
+        public bool ClipboardHubEnabled { get; set; }
+        public bool ClipboardCloseOnDeactivate { get; set; }
+        public uint ClipboardHotkeyModifiers { get; set; }
+        public uint ClipboardHotkeyVk { get; set; }
+        public int MaxClipboardHistory { get; set; }
+        public string RandomKindName { get; set; }
+        public int RandomLength { get; set; }
+        public bool RandomDigits { get; set; }
+        public bool RandomLower { get; set; }
+        public bool RandomUpper { get; set; }
+        public bool RandomSymbols { get; set; }
+        public bool RandomExcludeAmbiguous { get; set; }
+        public string RandomCustomExcluded { get; set; }
+
         public AppSettings()
         {
             HotkeyModifiers = 0x0001; // MOD_ALT
             HotkeyVk = 0x20;          // VK_SPACE
+            ClipboardHubEnabled = true;
+            ClipboardCloseOnDeactivate = true;
+            ClipboardHotkeyModifiers = 0x0008; // MOD_WIN
+            ClipboardHotkeyVk = 0x56;          // VK_V
+            MaxClipboardHistory = 100;
+            RandomKindName = "CustomString";
+            RandomLength = 16;
+            RandomDigits = true;
+            RandomLower = true;
+            RandomUpper = true;
+            RandomSymbols = false;
+            RandomExcludeAmbiguous = true;
+            RandomCustomExcluded = "";
             AutoStart = false;
             TranslateProvider = "auto";
             CustomApiUrl = "";
@@ -126,6 +154,19 @@ namespace WinToys.Models
             copy.SyncIncludeApiKeys = this.SyncIncludeApiKeys;
             copy.LastSyncTimeText = this.LastSyncTimeText;
             copy.SettingsUpdatedAtMs = this.SettingsUpdatedAtMs;
+            copy.ClipboardHubEnabled = this.ClipboardHubEnabled;
+            copy.ClipboardCloseOnDeactivate = this.ClipboardCloseOnDeactivate;
+            copy.ClipboardHotkeyModifiers = this.ClipboardHotkeyModifiers;
+            copy.ClipboardHotkeyVk = this.ClipboardHotkeyVk;
+            copy.MaxClipboardHistory = this.MaxClipboardHistory;
+            copy.RandomKindName = this.RandomKindName;
+            copy.RandomLength = this.RandomLength;
+            copy.RandomDigits = this.RandomDigits;
+            copy.RandomLower = this.RandomLower;
+            copy.RandomUpper = this.RandomUpper;
+            copy.RandomSymbols = this.RandomSymbols;
+            copy.RandomExcludeAmbiguous = this.RandomExcludeAmbiguous;
+            copy.RandomCustomExcluded = this.RandomCustomExcluded;
             copy.AiProfiles = new List<AiProfile>();
             if (this.AiProfiles != null)
             {
@@ -287,6 +328,23 @@ namespace WinToys.Models
             {
                 settings.HotkeyModifiers = 0x0001;
                 settings.HotkeyVk = 0x20;
+            }
+            if (settings.ClipboardHotkeyVk == 0)
+            {
+                settings.ClipboardHotkeyModifiers = 0x0008;
+                settings.ClipboardHotkeyVk = 0x56;
+            }
+            if (settings.MaxClipboardHistory <= 0)
+            {
+                settings.MaxClipboardHistory = 100;
+            }
+            if (string.IsNullOrEmpty(settings.RandomKindName))
+            {
+                settings.RandomKindName = "CustomString";
+            }
+            if (settings.RandomLength <= 0)
+            {
+                settings.RandomLength = 16;
             }
             if (string.IsNullOrEmpty(settings.TranslateProvider))
             {

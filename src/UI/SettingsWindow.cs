@@ -31,6 +31,12 @@ namespace WinToys.UI
 
         private TextBox _hotkeyBox;
         private TextBlock _hotkeyStatusText;
+        private CheckBox _clipHubEnabledCheck;
+        private TextBox _clipHotkeyBox;
+        private Button _resetClipHkBtn;
+        private TextBlock _clipHotkeyStatusText;
+        private RadioButton _clipCloseDeactivateRadio;
+        private RadioButton _clipCloseManualRadio;
         private CheckBox _autoStartCheck;
         private ComboBox _providerCombo;
         private StackPanel _customApiPanel;
@@ -52,6 +58,8 @@ namespace WinToys.UI
 
         private uint _pendingModifiers;
         private uint _pendingVk;
+        private uint _pendingClipModifiers;
+        private uint _pendingClipVk;
 
         public SettingsWindow(
             AppSettings currentSettings,
@@ -74,6 +82,8 @@ namespace WinToys.UI
 
             _pendingModifiers = _workingSettings.HotkeyModifiers;
             _pendingVk = _workingSettings.HotkeyVk;
+            _pendingClipModifiers = _workingSettings.ClipboardHotkeyModifiers;
+            _pendingClipVk = _workingSettings.ClipboardHotkeyVk;
 
             Title = "WinToys 设置";
             Width = 510;
@@ -91,6 +101,11 @@ namespace WinToys.UI
 
             BuildUi();
             UpdateHotkeyDisplay();
+            UpdateClipboardHotkeyDisplay();
+            Closed += delegate(object s, EventArgs e)
+            {
+                if (_hotkeyManager != null) _hotkeyManager.IsPaused = false;
+            };
         }
 
         private void BuildUi()
@@ -232,12 +247,14 @@ namespace WinToys.UI
             _hotkeyBox.PreviewKeyDown += OnHotkeyBoxPreviewKeyDown;
             _hotkeyBox.GotFocus += delegate(object s, RoutedEventArgs e)
             {
+                if (_hotkeyManager != null) _hotkeyManager.IsPaused = true;
                 _hotkeyBox.BorderBrush = new SolidColorBrush(Color.FromRgb(0, 120, 212));
                 _hotkeyStatusText.Text = "请按下快捷键组合（至少包含 Alt / Ctrl / Shift / Win 之一）...";
                 _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
             };
             _hotkeyBox.LostFocus += delegate(object s, RoutedEventArgs e)
             {
+                if (_hotkeyManager != null) _hotkeyManager.IsPaused = false;
                 _hotkeyBox.BorderBrush = new SolidColorBrush(Color.FromRgb(64, 68, 82));
                 UpdateHotkeyDisplay();
             };
@@ -259,9 +276,103 @@ namespace WinToys.UI
 
             _hotkeyStatusText = new TextBlock();
             _hotkeyStatusText.FontSize = 11.5;
-            _hotkeyStatusText.Margin = new Thickness(0, 4, 0, 0);
+            _hotkeyStatusText.Margin = new Thickness(0, 4, 0, 12);
             _hotkeyStatusText.TextWrapping = TextWrapping.Wrap;
             hkStack.Children.Add(_hotkeyStatusText);
+
+            hkStack.Children.Add(CreateLabel("剪贴板中心", "可切换使用 WinToys 剪贴板中心（默认 Win + V）或系统原生剪贴板"));
+
+            _clipHubEnabledCheck = new CheckBox();
+            _clipHubEnabledCheck.IsChecked = _workingSettings.ClipboardHubEnabled;
+            _clipHubEnabledCheck.Foreground = new SolidColorBrush(Color.FromRgb(243, 244, 246));
+            _clipHubEnabledCheck.FontSize = 13;
+            _clipHubEnabledCheck.Margin = new Thickness(0, 6, 0, 4);
+            _clipHubEnabledCheck.Content = "开启剪贴板中心快捷键（取消勾选将恢复系统原生 Win + V）";
+            _clipHubEnabledCheck.Checked += delegate(object s, RoutedEventArgs e)
+            {
+                UpdateClipboardHubControlsState();
+                UpdateClipboardHotkeyDisplay();
+            };
+            _clipHubEnabledCheck.Unchecked += delegate(object s, RoutedEventArgs e)
+            {
+                UpdateClipboardHubControlsState();
+                UpdateClipboardHotkeyDisplay();
+            };
+            hkStack.Children.Add(_clipHubEnabledCheck);
+
+            Grid clipHkGrid = new Grid();
+            clipHkGrid.Margin = new Thickness(0, 6, 0, 4);
+            clipHkGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            clipHkGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _clipHotkeyBox = CreateDarkTextBox();
+            _clipHotkeyBox.IsReadOnly = true;
+            _clipHotkeyBox.Cursor = Cursors.Hand;
+            _clipHotkeyBox.FontWeight = FontWeights.SemiBold;
+            _clipHotkeyBox.FontSize = 14;
+            _clipHotkeyBox.PreviewKeyDown += OnClipboardHotkeyBoxPreviewKeyDown;
+            _clipHotkeyBox.GotFocus += delegate(object s, RoutedEventArgs e)
+            {
+                if (_hotkeyManager != null) _hotkeyManager.IsPaused = true;
+                _clipHotkeyBox.BorderBrush = new SolidColorBrush(Color.FromRgb(0, 120, 212));
+                _clipHotkeyStatusText.Text = "请按下新的剪贴板中心快捷键（至少包含 Alt / Ctrl / Shift / Win 之一）...";
+                _clipHotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
+            };
+            _clipHotkeyBox.LostFocus += delegate(object s, RoutedEventArgs e)
+            {
+                if (_hotkeyManager != null) _hotkeyManager.IsPaused = false;
+                _clipHotkeyBox.BorderBrush = new SolidColorBrush(Color.FromRgb(64, 68, 82));
+                UpdateClipboardHotkeyDisplay();
+            };
+            Grid.SetColumn(_clipHotkeyBox, 0);
+            clipHkGrid.Children.Add(_clipHotkeyBox);
+
+            _resetClipHkBtn = CreateSecondaryButton("恢复默认");
+            _resetClipHkBtn.Margin = new Thickness(8, 0, 0, 0);
+            _resetClipHkBtn.Click += delegate(object s, RoutedEventArgs e)
+            {
+                _pendingClipModifiers = 0x0008;
+                _pendingClipVk = 0x56;
+                UpdateClipboardHotkeyDisplay();
+            };
+            Grid.SetColumn(_resetClipHkBtn, 1);
+            clipHkGrid.Children.Add(_resetClipHkBtn);
+
+            hkStack.Children.Add(clipHkGrid);
+
+            _clipHotkeyStatusText = new TextBlock();
+            _clipHotkeyStatusText.FontSize = 11.5;
+            _clipHotkeyStatusText.Margin = new Thickness(0, 4, 0, 10);
+            _clipHotkeyStatusText.TextWrapping = TextWrapping.Wrap;
+            hkStack.Children.Add(_clipHotkeyStatusText);
+
+            TextBlock closeModeLbl = new TextBlock();
+            closeModeLbl.Text = "剪贴板窗口关闭方式";
+            closeModeLbl.FontSize = 12.5;
+            closeModeLbl.FontWeight = FontWeights.Medium;
+            closeModeLbl.Foreground = new SolidColorBrush(Color.FromRgb(209, 213, 219));
+            closeModeLbl.Margin = new Thickness(0, 0, 0, 4);
+            hkStack.Children.Add(closeModeLbl);
+
+            _clipCloseDeactivateRadio = new RadioButton();
+            _clipCloseDeactivateRadio.GroupName = "ClipboardCloseMode";
+            _clipCloseDeactivateRadio.IsChecked = _workingSettings.ClipboardCloseOnDeactivate;
+            _clipCloseDeactivateRadio.Foreground = new SolidColorBrush(Color.FromRgb(229, 231, 235));
+            _clipCloseDeactivateRadio.FontSize = 12;
+            _clipCloseDeactivateRadio.Margin = new Thickness(0, 2, 0, 4);
+            _clipCloseDeactivateRadio.Content = "点击窗口外非区域自动消失（同时支持点 ✕ / Esc 关闭）";
+            hkStack.Children.Add(_clipCloseDeactivateRadio);
+
+            _clipCloseManualRadio = new RadioButton();
+            _clipCloseManualRadio.GroupName = "ClipboardCloseMode";
+            _clipCloseManualRadio.IsChecked = !_workingSettings.ClipboardCloseOnDeactivate;
+            _clipCloseManualRadio.Foreground = new SolidColorBrush(Color.FromRgb(229, 231, 235));
+            _clipCloseManualRadio.FontSize = 12;
+            _clipCloseManualRadio.Margin = new Thickness(0, 0, 0, 2);
+            _clipCloseManualRadio.Content = "仅点击关闭按钮（✕ / Esc）时消失，切出到其他窗口时保持显示";
+            hkStack.Children.Add(_clipCloseManualRadio);
+
+            UpdateClipboardHubControlsState();
 
             hotkeyCard.Child = hkStack;
             root.Children.Add(hotkeyCard);
@@ -583,8 +694,11 @@ namespace WinToys.UI
             Content = scroller;
         }
 
-        private void OnHotkeyBoxPreviewKeyDown(object sender, KeyEventArgs e)
+        private bool TryCaptureHotkey(KeyEventArgs e, out uint mods, out uint vk, out string error)
         {
+            mods = 0;
+            vk = 0;
+            error = null;
             e.Handled = true;
             Key key = (e.Key == Key.System) ? e.SystemKey : e.Key;
 
@@ -595,10 +709,9 @@ namespace WinToys.UI
                 key == Key.LWin || key == Key.RWin ||
                 key == Key.None)
             {
-                return;
+                return false;
             }
 
-            uint mods = 0;
             ModifierKeys pressedMods = Keyboard.Modifiers;
             if ((pressedMods & ModifierKeys.Alt) != 0) mods |= 0x0001;
             if ((pressedMods & ModifierKeys.Control) != 0) mods |= 0x0002;
@@ -611,17 +724,52 @@ namespace WinToys.UI
 
             if (mods == 0)
             {
-                _hotkeyStatusText.Text = "请至少搭配一个修饰键（Alt / Ctrl / Shift / Win）";
-                _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
-                return;
+                error = "请至少搭配一个修饰键（Alt / Ctrl / Shift / Win）";
+                return false;
             }
 
-            uint vk = (uint)KeyInterop.VirtualKeyFromKey(key);
-            if (vk == 0) return;
+            vk = (uint)KeyInterop.VirtualKeyFromKey(key);
+            return vk != 0;
+        }
+
+        private void OnHotkeyBoxPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            uint mods;
+            uint vk;
+            string err;
+            if (!TryCaptureHotkey(e, out mods, out vk, out err))
+            {
+                if (!string.IsNullOrEmpty(err))
+                {
+                    _hotkeyStatusText.Text = err;
+                    _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                }
+                return;
+            }
 
             _pendingModifiers = mods;
             _pendingVk = vk;
             UpdateHotkeyDisplay();
+        }
+
+        private void OnClipboardHotkeyBoxPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            uint mods;
+            uint vk;
+            string err;
+            if (!TryCaptureHotkey(e, out mods, out vk, out err))
+            {
+                if (!string.IsNullOrEmpty(err))
+                {
+                    _clipHotkeyStatusText.Text = err;
+                    _clipHotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                }
+                return;
+            }
+
+            _pendingClipModifiers = mods;
+            _pendingClipVk = vk;
+            UpdateClipboardHotkeyDisplay();
         }
 
         private void UpdateHotkeyDisplay()
@@ -645,6 +793,53 @@ namespace WinToys.UI
             {
                 _hotkeyStatusText.Text = "点击“保存并应用”后生效";
                 _hotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+            }
+        }
+
+        private void UpdateClipboardHubControlsState()
+        {
+            bool enabled = _clipHubEnabledCheck == null || _clipHubEnabledCheck.IsChecked == true;
+            if (_clipHotkeyBox != null)
+            {
+                _clipHotkeyBox.IsEnabled = enabled;
+                _clipHotkeyBox.Opacity = enabled ? 1.0 : 0.5;
+            }
+            if (_resetClipHkBtn != null)
+            {
+                _resetClipHkBtn.IsEnabled = enabled;
+                _resetClipHkBtn.Opacity = enabled ? 1.0 : 0.5;
+            }
+        }
+
+        private void UpdateClipboardHotkeyDisplay()
+        {
+            if (_clipHotkeyBox == null || _clipHotkeyStatusText == null) return;
+            _clipHotkeyBox.Text = SettingsService.FormatHotkey(_pendingClipModifiers, _pendingClipVk);
+
+            bool hubEnabled = _clipHubEnabledCheck == null || _clipHubEnabledCheck.IsChecked == true;
+            if (!hubEnabled)
+            {
+                _clipHotkeyStatusText.Text = "已关闭 WinToys 剪贴板快捷键：保存后将恢复系统原生 Win + V";
+                _clipHotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
+                return;
+            }
+
+            bool sameAsActive = _hotkeyManager.IsSlotRegistered(HotkeyManager.ClipboardSlotId, _pendingClipModifiers, _pendingClipVk);
+            string slotErr = _hotkeyManager.GetSlotLastError(HotkeyManager.ClipboardSlotId);
+            if (sameAsActive)
+            {
+                _clipHotkeyStatusText.Text = "当前剪贴板快捷键已生效";
+                _clipHotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+            }
+            else if (!string.IsNullOrEmpty(slotErr))
+            {
+                _clipHotkeyStatusText.Text = slotErr;
+                _clipHotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+            }
+            else
+            {
+                _clipHotkeyStatusText.Text = "点击“保存并应用”后生效";
+                _clipHotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175));
             }
         }
 
@@ -965,15 +1160,25 @@ namespace WinToys.UI
 
         private void OnSaveClicked(object sender, RoutedEventArgs e)
         {
+            bool wantClipHub = _clipHubEnabledCheck == null || _clipHubEnabledCheck.IsChecked == true;
+            if (wantClipHub && _pendingModifiers == _pendingClipModifiers && _pendingVk == _pendingClipVk)
+            {
+                MessageBox.Show(this, "唤醒快捷键与剪贴板中心快捷键不能相同，请调整其中一个。", "WinToys", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            uint oldLauncherMods = _workingSettings.HotkeyModifiers;
+            uint oldLauncherVk = _workingSettings.HotkeyVk;
+
             string regError;
             if (!_hotkeyManager.Register(_pendingModifiers, _pendingVk, out regError))
             {
                 // Restore previous hotkey if registration of new one failed
                 string dummy;
-                if (_workingSettings.HotkeyVk != 0 &&
-                    (_workingSettings.HotkeyModifiers != _pendingModifiers || _workingSettings.HotkeyVk != _pendingVk))
+                if (oldLauncherVk != 0 &&
+                    (oldLauncherMods != _pendingModifiers || oldLauncherVk != _pendingVk))
                 {
-                    _hotkeyManager.Register(_workingSettings.HotkeyModifiers, _workingSettings.HotkeyVk, out dummy);
+                    _hotkeyManager.Register(oldLauncherMods, oldLauncherVk, out dummy);
                 }
 
                 _hotkeyStatusText.Text = regError ?? "快捷键注册失败";
@@ -982,8 +1187,36 @@ namespace WinToys.UI
                 return;
             }
 
+            if (wantClipHub)
+            {
+                string clipRegErr;
+                if (!_hotkeyManager.RegisterClipboardHotkey(_pendingClipModifiers, _pendingClipVk, out clipRegErr))
+                {
+                    string dummy;
+                    if (_workingSettings.ClipboardHubEnabled && _workingSettings.ClipboardHotkeyVk != 0 &&
+                        (_workingSettings.ClipboardHotkeyModifiers != _pendingClipModifiers || _workingSettings.ClipboardHotkeyVk != _pendingClipVk))
+                    {
+                        _hotkeyManager.RegisterClipboardHotkey(_workingSettings.ClipboardHotkeyModifiers, _workingSettings.ClipboardHotkeyVk, out dummy);
+                    }
+                    _hotkeyManager.Register(oldLauncherMods, oldLauncherVk, out dummy);
+
+                    _clipHotkeyStatusText.Text = clipRegErr ?? "剪贴板快捷键注册失败";
+                    _clipHotkeyStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                    MessageBox.Show(this, clipRegErr ?? "剪贴板快捷键注册失败，请尝试其他组合键。", "WinToys", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+            }
+            else
+            {
+                _hotkeyManager.UnregisterClipboardHotkey();
+            }
+
             _workingSettings.HotkeyModifiers = _pendingModifiers;
             _workingSettings.HotkeyVk = _pendingVk;
+            _workingSettings.ClipboardHubEnabled = wantClipHub;
+            _workingSettings.ClipboardCloseOnDeactivate = (_clipCloseDeactivateRadio == null || _clipCloseDeactivateRadio.IsChecked == true);
+            _workingSettings.ClipboardHotkeyModifiers = _pendingClipModifiers;
+            _workingSettings.ClipboardHotkeyVk = _pendingClipVk;
 
             bool wantAutoStart = (_autoStartCheck.IsChecked == true);
             string exePath = Process.GetCurrentProcess().MainModule.FileName;

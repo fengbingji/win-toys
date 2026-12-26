@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
+using System.Windows.Threading;
 using WinToys.Models;
 using WinToys.Services;
 using WinToys.UI;
@@ -24,13 +25,17 @@ namespace WinToys
         private AiChatService _aiChat;
         private AiFavoritesService _aiFavorites;
         private CloudSyncService _cloudSync;
+        private ClipboardHistoryService _clipboardHistory;
+        private SnippetService _snippets;
         private HotkeyManager _hotkeyManager;
         private LauncherWindow _launcher;
+        private ClipboardHubWindow _clipboardHub;
         private SettingsWindow _settingsWindow;
         private Timer _autoSyncDebounceTimer;
 
         private Forms.NotifyIcon _trayIcon;
         private Forms.ToolStripMenuItem _openMenuItem;
+        private Forms.ToolStripMenuItem _openClipboardMenuItem;
         private Forms.ToolStripMenuItem _autoStartMenuItem;
         private EventWaitHandle _wakeEvent;
         private Thread _wakeListenerThread;
@@ -47,6 +52,9 @@ namespace WinToys
             _aiChat = new AiChatService();
             _aiFavorites = new AiFavoritesService(_pinyin);
             _cloudSync = new CloudSyncService();
+            _clipboardHistory = new ClipboardHistoryService(_pinyin);
+            _clipboardHistory.MaxUnpinnedCount = _settings.MaxClipboardHistory;
+            _snippets = new SnippetService(_pinyin);
             _hotkeyManager = new HotkeyManager();
 
             _aiFavorites.FavoritesChanged += delegate()
@@ -67,19 +75,53 @@ namespace WinToys
                 delegate() { return _settings; },
                 OpenSettings);
 
+            _clipboardHub = new ClipboardHubWindow(
+                _settings,
+                _clipboardHistory,
+                _snippets,
+                delegate() { SettingsService.Save(_settings); });
+
             _hotkeyManager.HotkeyPressed += delegate()
             {
                 if (_launcher != null)
                 {
                     _launcher.Dispatcher.BeginInvoke(new Action(delegate()
                     {
+                        if (_clipboardHub != null && _clipboardHub.IsVisible)
+                        {
+                            _clipboardHub.HideHub();
+                        }
                         _launcher.ToggleVisibility();
+                    }));
+                }
+            };
+
+            _hotkeyManager.ClipboardHotkeyPressed += delegate()
+            {
+                if (_clipboardHub != null)
+                {
+                    _clipboardHub.Dispatcher.BeginInvoke(new Action(delegate()
+                    {
+                        if (_launcher != null && _launcher.IsVisible)
+                        {
+                            _launcher.Hide();
+                        }
+                        _clipboardHub.ToggleVisibility();
                     }));
                 }
             };
 
             string hkErr;
             bool hkOk = _hotkeyManager.Register(_settings.HotkeyModifiers, _settings.HotkeyVk, out hkErr);
+
+            string clipHkErr = null;
+            bool clipHkOk = true;
+            if (_settings.ClipboardHubEnabled)
+            {
+                clipHkOk = _hotkeyManager.RegisterClipboardHotkey(_settings.ClipboardHotkeyModifiers, _settings.ClipboardHotkeyVk, out clipHkErr);
+            }
+
+            _clipboardHistory.StartListening();
 
             SetupTrayIcon();
             StartWakeListener();
@@ -93,12 +135,13 @@ namespace WinToys
                 ScheduleAutoSync(1500);
             }
 
-            if (!hkOk)
+            if (!hkOk || !clipHkOk)
             {
+                string combinedErr = !hkOk ? hkErr : clipHkErr;
                 _trayIcon.ShowBalloonTip(
                     4000,
                     "WinToys 快捷键冲突",
-                    hkErr ?? "无法注册全局快捷键，请右键托盘图标进入设置更换快捷键。",
+                    combinedErr ?? "无法注册全局快捷键，请右键托盘图标进入设置更换快捷键。",
                     Forms.ToolTipIcon.Warning);
             }
             else if (showImmediately)
@@ -108,7 +151,15 @@ namespace WinToys
             else
             {
                 string hkText = SettingsService.FormatHotkey(_settings.HotkeyModifiers, _settings.HotkeyVk);
-                ToastWindow.ShowMessage("WinToys 已启动，按 " + hkText + " 调出输入框");
+                if (_settings.ClipboardHubEnabled)
+                {
+                    string clipHkText = SettingsService.FormatHotkey(_settings.ClipboardHotkeyModifiers, _settings.ClipboardHotkeyVk);
+                    ToastWindow.ShowMessage("WinToys 已启动，按 " + hkText + " 调出输入框，" + clipHkText + " 调出剪贴板");
+                }
+                else
+                {
+                    ToastWindow.ShowMessage("WinToys 已启动，按 " + hkText + " 调出输入框");
+                }
             }
         }
 
@@ -121,7 +172,6 @@ namespace WinToys
             Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
 
             _openMenuItem = new Forms.ToolStripMenuItem();
-            UpdateOpenMenuText();
             _openMenuItem.Click += delegate(object s, EventArgs e)
             {
                 _launcher.Dispatcher.BeginInvoke(new Action(delegate()
@@ -130,6 +180,20 @@ namespace WinToys
                 }));
             };
             menu.Items.Add(_openMenuItem);
+
+            _openClipboardMenuItem = new Forms.ToolStripMenuItem();
+            _openClipboardMenuItem.Click += delegate(object s, EventArgs e)
+            {
+                if (_clipboardHub != null)
+                {
+                    _clipboardHub.Dispatcher.BeginInvoke(new Action(delegate()
+                    {
+                        _clipboardHub.ShowHub();
+                    }));
+                }
+            };
+            menu.Items.Add(_openClipboardMenuItem);
+            UpdateOpenMenuText();
 
             Forms.ToolStripMenuItem favMenuItem = new Forms.ToolStripMenuItem("AI 收藏夹 (??)");
             favMenuItem.Click += delegate(object s, EventArgs e)
@@ -254,6 +318,10 @@ namespace WinToys
                 delegate(AppSettings updated)
                 {
                     _settings = updated.Clone();
+                    if (_clipboardHub != null)
+                    {
+                        _clipboardHub.UpdateSettings(_settings);
+                    }
                     UpdateTrayTooltip();
                     UpdateOpenMenuText();
                     if (_autoStartMenuItem != null)
@@ -304,6 +372,10 @@ namespace WinToys
                     _launcher.Dispatcher.Invoke(new Action(delegate()
                     {
                         _settings = snapshot.Clone();
+                        if (_clipboardHub != null)
+                        {
+                            _clipboardHub.UpdateSettings(_settings);
+                        }
                         if (res.HotkeyChanged && _hotkeyManager != null)
                         {
                             string dummy;
@@ -343,9 +415,23 @@ namespace WinToys
 
         private void UpdateOpenMenuText()
         {
-            if (_openMenuItem == null) return;
-            string hk = SettingsService.FormatHotkey(_settings.HotkeyModifiers, _settings.HotkeyVk);
-            _openMenuItem.Text = "打开输入框 (" + hk + ")";
+            if (_openMenuItem != null)
+            {
+                string hk = SettingsService.FormatHotkey(_settings.HotkeyModifiers, _settings.HotkeyVk);
+                _openMenuItem.Text = "打开输入框 (" + hk + ")";
+            }
+            if (_openClipboardMenuItem != null)
+            {
+                if (_settings.ClipboardHubEnabled)
+                {
+                    string chk = SettingsService.FormatHotkey(_settings.ClipboardHotkeyModifiers, _settings.ClipboardHotkeyVk);
+                    _openClipboardMenuItem.Text = "剪贴板中心 (" + chk + ")";
+                }
+                else
+                {
+                    _openClipboardMenuItem.Text = "剪贴板中心 (未接管快捷键)";
+                }
+            }
         }
 
         private void StartWakeListener()
@@ -433,6 +519,11 @@ namespace WinToys
                 _trayIcon.Dispose();
                 _trayIcon = null;
             }
+            if (_clipboardHistory != null)
+            {
+                _clipboardHistory.Dispose();
+                _clipboardHistory = null;
+            }
             if (_hotkeyManager != null)
             {
                 _hotkeyManager.Dispose();
@@ -517,6 +608,41 @@ namespace WinToys
 
                 Application wpfApp = new Application();
                 wpfApp.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(SettingsService.SettingsDirectory);
+                        File.AppendAllText(
+                            Path.Combine(SettingsService.SettingsDirectory, "error.log"),
+                            DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + "[UnhandledException] " + e.ExceptionObject + Environment.NewLine);
+                    }
+                    catch { }
+                };
+                System.Threading.Tasks.TaskScheduler.UnobservedTaskException += delegate(object s, System.Threading.Tasks.UnobservedTaskExceptionEventArgs e)
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(SettingsService.SettingsDirectory);
+                        File.AppendAllText(
+                            Path.Combine(SettingsService.SettingsDirectory, "error.log"),
+                            DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + "[UnobservedTask] " + e.Exception + Environment.NewLine);
+                    }
+                    catch { }
+                    e.SetObserved();
+                };
+                wpfApp.DispatcherUnhandledException += delegate(object s, DispatcherUnhandledExceptionEventArgs e)
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(SettingsService.SettingsDirectory);
+                        File.AppendAllText(
+                            Path.Combine(SettingsService.SettingsDirectory, "error.log"),
+                            DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + e.Exception + Environment.NewLine);
+                    }
+                    catch { }
+                    e.Handled = true;
+                };
 
                 AppController controller = new AppController();
                 wpfApp.Exit += delegate(object s, ExitEventArgs e)
