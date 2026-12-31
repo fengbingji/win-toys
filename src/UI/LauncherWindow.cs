@@ -55,9 +55,37 @@ namespace WinToys.UI
 
         private CancellationTokenSource _aiCts;
         private bool _suppressDeactivate;
+        private DateTime _shownAtUtc = DateTime.MinValue;
+        private DispatcherTimer _outsideClickTimer;
+        private bool _sawMouseUpSinceShow;
+        private bool _hwndHookAttached;
+
+        private const int WM_SYSCOMMAND = 0x0112;
+        private const int SC_KEYMENU = 0xF100;
+        private const int VK_LBUTTON = 0x01;
+        private const int VK_RBUTTON = 0x02;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool BringWindowToTop(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
@@ -70,6 +98,15 @@ namespace WinToys.UI
 
         [DllImport("user32.dll")]
         private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         public LauncherWindow(
             AppIndexerService indexer,
@@ -115,15 +152,43 @@ namespace WinToys.UI
                 if (_aiCopyAllBtn != null) _aiCopyAllBtn.Content = "复制全文";
             };
 
+            _outsideClickTimer = new DispatcherTimer();
+            _outsideClickTimer.Interval = TimeSpan.FromMilliseconds(60);
+            _outsideClickTimer.Tick += OnOutsideClickTimerTick;
+
+            SourceInitialized += delegate(object s, EventArgs e)
+            {
+                AttachHwndHook();
+            };
+
             Deactivated += delegate(object s, EventArgs e)
             {
-                if (!_suppressDeactivate)
+                if (_suppressDeactivate)
                 {
-                    HideLauncher();
+                    if ((DateTime.UtcNow - _shownAtUtc).TotalMilliseconds < 200)
+                    {
+                        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate()
+                        {
+                            if (IsVisible && _suppressDeactivate)
+                            {
+                                ForceForeground();
+                            }
+                        }));
+                    }
+                    return;
                 }
+                HideLauncher();
             };
 
             PreviewKeyDown += OnWindowPreviewKeyDown;
+            PreviewKeyUp += delegate(object s, KeyEventArgs e)
+            {
+                Key key = (e.Key == Key.System) ? e.SystemKey : e.Key;
+                if (key == Key.LeftAlt || key == Key.RightAlt)
+                {
+                    e.Handled = true;
+                }
+            };
         }
 
         private void BuildUi()
@@ -512,56 +577,127 @@ namespace WinToys.UI
 
         public void ShowLauncher()
         {
-            _suppressDeactivate = true;
-            try
-            {
-                PositionOnCurrentMonitor();
-                _searchBox.Text = "";
-                ClearResults();
-                UpdateModePill(null, null);
-
-                Show();
-                ForceForeground();
-                _searchBox.Focus();
-                Keyboard.Focus(_searchBox);
-            }
-            finally
-            {
-                // Release deactivate suppression on next UI tick
-                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate()
-                {
-                    _suppressDeactivate = false;
-                }));
-            }
+            PositionOnCurrentMonitor();
+            _searchBox.Text = "";
+            ClearResults();
+            UpdateModePill(null, null);
+            ActivateAndFocusLauncher();
         }
 
         public void ShowFavorites()
         {
+            PositionOnCurrentMonitor();
+            ActivateAndFocusLauncher();
+            _searchBox.Text = "??";
+            _searchBox.CaretIndex = _searchBox.Text.Length;
+        }
+
+        private void ActivateAndFocusLauncher()
+        {
             _suppressDeactivate = true;
+            _shownAtUtc = DateTime.UtcNow;
+            _sawMouseUpSinceShow = !IsMouseButtonPressed();
+
             try
             {
-                PositionOnCurrentMonitor();
                 Show();
+                AttachHwndHook();
                 ForceForeground();
-                _searchBox.Text = "??";
-                _searchBox.CaretIndex = _searchBox.Text.Length;
                 _searchBox.Focus();
                 Keyboard.Focus(_searchBox);
+                if (_outsideClickTimer != null) _outsideClickTimer.Start();
             }
             finally
             {
-                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate()
+                Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate()
                 {
                     _suppressDeactivate = false;
+                    if (IsVisible)
+                    {
+                        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                        if (hwnd != IntPtr.Zero && GetForegroundWindow() != hwnd)
+                        {
+                            ForceForeground();
+                        }
+                        _searchBox.Focus();
+                        Keyboard.Focus(_searchBox);
+                    }
                 }));
             }
         }
 
         public void HideLauncher()
         {
+            if (_outsideClickTimer != null) _outsideClickTimer.Stop();
+            _suppressDeactivate = false;
             CancelPendingTranslation();
             CancelPendingAi();
             Hide();
+        }
+
+        private void AttachHwndHook()
+        {
+            if (_hwndHookAttached) return;
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            HwndSource src = HwndSource.FromHwnd(hwnd);
+            if (src != null)
+            {
+                src.AddHook(LauncherWndProc);
+                _hwndHookAttached = true;
+            }
+        }
+
+        private IntPtr LauncherWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_SYSCOMMAND && (wParam.ToInt32() & 0xFFF0) == SC_KEYMENU)
+            {
+                // Prevent Alt key release after Alt+Space from toggling invisible Win32 menu mode
+                handled = true;
+                return IntPtr.Zero;
+            }
+            return IntPtr.Zero;
+        }
+
+        private static bool IsMouseButtonPressed()
+        {
+            return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 ||
+                   (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+        }
+
+        private void OnOutsideClickTimerTick(object sender, EventArgs e)
+        {
+            if (!IsVisible)
+            {
+                _outsideClickTimer.Stop();
+                return;
+            }
+            if (_suppressDeactivate || (DateTime.UtcNow - _shownAtUtc).TotalMilliseconds < 150)
+            {
+                return;
+            }
+
+            bool mouseDown = IsMouseButtonPressed();
+            if (!mouseDown)
+            {
+                _sawMouseUpSinceShow = true;
+                return;
+            }
+            if (!_sawMouseUpSinceShow) return;
+
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+
+            POINT pt;
+            RECT rc;
+            if (GetCursorPos(out pt) && GetWindowRect(hwnd, out rc))
+            {
+                bool inside = pt.X >= rc.Left && pt.X <= rc.Right && pt.Y >= rc.Top && pt.Y <= rc.Bottom;
+                if (!inside)
+                {
+                    HideLauncher();
+                }
+            }
         }
 
         private void PositionOnCurrentMonitor()
@@ -596,19 +732,30 @@ namespace WinToys.UI
             IntPtr fgHwnd = GetForegroundWindow();
             if (fgHwnd != IntPtr.Zero && fgHwnd != hwnd)
             {
-                uint pid;
-                uint fgThread = GetWindowThreadProcessId(fgHwnd, out pid);
-                uint curThread = GetCurrentThreadId();
-                if (fgThread != curThread)
+                SetForegroundWindow(hwnd);
+                if (GetForegroundWindow() != hwnd)
                 {
-                    AttachThreadInput(fgThread, curThread, true);
-                    SetForegroundWindow(hwnd);
-                    AttachThreadInput(fgThread, curThread, false);
+                    uint pid;
+                    uint fgThread = GetWindowThreadProcessId(fgHwnd, out pid);
+                    uint curThread = GetCurrentThreadId();
+                    if (fgThread != 0 && fgThread != curThread)
+                    {
+                        AttachThreadInput(fgThread, curThread, true);
+                        BringWindowToTop(hwnd);
+                        SetForegroundWindow(hwnd);
+                        AttachThreadInput(fgThread, curThread, false);
+                    }
+                    else
+                    {
+                        BringWindowToTop(hwnd);
+                        SetForegroundWindow(hwnd);
+                    }
                 }
-                else
-                {
-                    SetForegroundWindow(hwnd);
-                }
+            }
+            else
+            {
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
             }
             Activate();
         }
